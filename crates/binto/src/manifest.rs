@@ -27,6 +27,7 @@ const LATEST: &str = "latest";
 /// "sharkdp/bat" = "latest"
 /// "cli/cli" = "v2.45.0"
 /// "BurntSushi/ripgrep" = { alias = "rg" }
+/// "xournalpp/xournalpp" = { appimage = true }
 ///
 /// [tools."restatedev/restate".binaries]
 /// restate-cli = "latest"
@@ -61,6 +62,9 @@ struct RepoTable {
     tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alias: Option<String>,
+    /// Install the release's AppImage, not the archive that would outrank it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    appimage: bool,
     /// Present only when the repo ships several binaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binaries: Option<IndexMap<String, BinarySpec>>,
@@ -81,6 +85,12 @@ struct BinaryTable {
     tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alias: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    appimage: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 /// One installable thing the manifest names, flattened out of the nested file shape.
@@ -93,6 +103,8 @@ pub struct ManifestEntry {
     /// `None` means "track the latest release"; `Some` pins.
     pub tag: Option<String>,
     pub alias: Option<String>,
+    /// Install the release's AppImage.
+    pub appimage: bool,
 }
 
 /// A written tag of `latest` is how the file spells "not pinned".
@@ -101,12 +113,16 @@ fn tag_of(raw: &str) -> Option<String> {
 }
 
 impl RepoSpec {
-    /// The `(tag, alias)` this repo states at its own level. Meaningless when `binaries`
-    /// is present, and not consulted then.
-    fn own(&self) -> (Option<String>, Option<String>) {
+    /// The `(tag, alias, appimage)` this repo states at its own level. Meaningless when
+    /// `binaries` is present, and not consulted then.
+    fn own(&self) -> (Option<String>, Option<String>, bool) {
         match self {
-            RepoSpec::Tag(raw) => (tag_of(raw), None),
-            RepoSpec::Table(t) => (t.tag.as_deref().and_then(tag_of), t.alias.clone()),
+            RepoSpec::Tag(raw) => (tag_of(raw), None, false),
+            RepoSpec::Table(t) => (
+                t.tag.as_deref().and_then(tag_of),
+                t.alias.clone(),
+                t.appimage,
+            ),
         }
     }
 
@@ -119,10 +135,14 @@ impl RepoSpec {
 }
 
 impl BinarySpec {
-    fn own(&self) -> (Option<String>, Option<String>) {
+    fn own(&self) -> (Option<String>, Option<String>, bool) {
         match self {
-            BinarySpec::Tag(raw) => (tag_of(raw), None),
-            BinarySpec::Table(t) => (t.tag.as_deref().and_then(tag_of), t.alias.clone()),
+            BinarySpec::Tag(raw) => (tag_of(raw), None, false),
+            BinarySpec::Table(t) => (
+                t.tag.as_deref().and_then(tag_of),
+                t.alias.clone(),
+                t.appimage,
+            ),
         }
     }
 }
@@ -158,22 +178,24 @@ impl Manifest {
                 Some(binaries) => binaries
                     .iter()
                     .map(|(name, bin)| {
-                        let (tag, alias) = bin.own();
+                        let (tag, alias, appimage) = bin.own();
                         ManifestEntry {
                             repo: repo.clone(),
                             binary: Some(name.clone()),
                             tag,
                             alias,
+                            appimage,
                         }
                     })
                     .collect::<Vec<_>>(),
                 None => {
-                    let (tag, alias) = spec.own();
+                    let (tag, alias, appimage) = spec.own();
                     vec![ManifestEntry {
                         repo: repo.clone(),
                         binary: None,
                         tag,
                         alias,
+                        appimage,
                     }]
                 }
             })
@@ -185,22 +207,24 @@ impl Manifest {
         match (spec.binaries(), binary) {
             // A repo listing binaries only answers for the ones it lists.
             (Some(binaries), Some(name)) => {
-                let (tag, alias) = binaries.get(name)?.own();
+                let (tag, alias, appimage) = binaries.get(name)?.own();
                 Some(ManifestEntry {
                     repo: repo.to_string(),
                     binary: Some(name.to_string()),
                     tag,
                     alias,
+                    appimage,
                 })
             }
             (Some(_), None) => None,
             (None, _) => {
-                let (tag, alias) = spec.own();
+                let (tag, alias, appimage) = spec.own();
                 Some(ManifestEntry {
                     repo: repo.to_string(),
                     binary: None,
                     tag,
                     alias,
+                    appimage,
                 })
             }
         }
@@ -236,30 +260,42 @@ impl Manifest {
     // verbatim. A value being rewritten keeps its surrounding decor, including a trailing
     // `# comment`; only a key being removed outright loses it.
 
-    /// Insert or update one binary's entry, recording both `tag` and `alias`.
-    /// Used by `binto install`, which knows both up front.
+    /// Insert or update one binary's entry, recording `tag`, `alias` and `appimage`.
+    /// Used by `binto install`, which knows them all up front.
     pub fn record_and_save(
         repo: &str,
         binary: Option<&str>,
         tag: Option<&str>,
         alias: Option<&str>,
+        appimage: bool,
     ) -> Result<()> {
         // Hold the global lock across load→edit→write so concurrent `binto` processes don't lose
         // each other's manifest entries.
         let _guard = crate::lock::acquire()?;
         let mut doc = Self::load_doc()?;
-        set_spec(&mut doc, repo, binary, spec_value(tag, alias))?;
+        set_spec(&mut doc, repo, binary, spec_value(tag, alias, appimage))?;
         Self::write_doc(&doc)
     }
 
-    /// Insert or update only the pin, leaving any `alias` untouched. Used by the
-    /// `update --force` pin toggle and by `adopt`.
-    pub fn set_tag_and_save(repo: &str, binary: Option<&str>, tag: Option<&str>) -> Result<()> {
+    /// Insert or update the pin, leaving any `alias` untouched, and `appimage` too unless
+    /// given. Used by re-pins, the `update --force` pin toggle and `adopt`.
+    pub fn set_tag_and_save(
+        repo: &str,
+        binary: Option<&str>,
+        tag: Option<&str>,
+        appimage: Option<bool>,
+    ) -> Result<()> {
         let _guard = crate::lock::acquire()?;
         let mut doc = Self::load_doc()?;
         let binary = listed_binary(&doc, repo, binary);
-        let alias = existing_alias(&doc, repo, binary);
-        set_spec(&mut doc, repo, binary, spec_value(tag, alias.as_deref()))?;
+        let (alias, recorded) = existing_extras(&doc, repo, binary);
+        let appimage = appimage.unwrap_or(recorded);
+        set_spec(
+            &mut doc,
+            repo,
+            binary,
+            spec_value(tag, alias.as_deref(), appimage),
+        )?;
         Self::write_doc(&doc)
     }
 
@@ -319,19 +355,22 @@ fn tools_mut(doc: &mut DocumentMut) -> Result<&mut Table> {
 }
 
 /// The value a spec is written as: a bare tag string when that is all there is, and an
-/// inline table once an alias has to ride along.
-fn spec_value(tag: Option<&str>, alias: Option<&str>) -> Value {
-    match alias {
-        None => Value::from(tag.unwrap_or(LATEST)),
-        Some(alias) => {
-            let mut table = InlineTable::new();
-            if let Some(tag) = tag {
-                table.insert("tag", Value::from(tag));
-            }
-            table.insert("alias", Value::from(alias));
-            Value::InlineTable(table)
-        }
+/// inline table once an alias or `appimage` has to ride along.
+fn spec_value(tag: Option<&str>, alias: Option<&str>, appimage: bool) -> Value {
+    if alias.is_none() && !appimage {
+        return Value::from(tag.unwrap_or(LATEST));
     }
+    let mut table = InlineTable::new();
+    if let Some(tag) = tag {
+        table.insert("tag", Value::from(tag));
+    }
+    if let Some(alias) = alias {
+        table.insert("alias", Value::from(alias));
+    }
+    if appimage {
+        table.insert("appimage", Value::from(true));
+    }
+    Value::InlineTable(table)
 }
 
 /// Replace `key`'s value, keeping the decor (a trailing `# comment`) an existing one had.
@@ -388,17 +427,28 @@ fn listed_binary<'a>(doc: &DocumentMut, repo: &str, binary: Option<&'a str>) -> 
     binary.filter(|_| lists_binaries)
 }
 
-/// The alias already recorded for this entry, so a tag-only write does not drop it.
-fn existing_alias(doc: &DocumentMut, repo: &str, binary: Option<&str>) -> Option<String> {
-    let entry = doc.get("tools")?.get(repo)?;
+/// The alias and `appimage` already recorded for this entry, so a tag-only write does not
+/// drop them.
+fn existing_extras(doc: &DocumentMut, repo: &str, binary: Option<&str>) -> (Option<String>, bool) {
+    let entry = doc.get("tools").and_then(|t| t.get(repo));
     let entry = match binary {
-        Some(name) => entry.get("binaries")?.get(name)?,
+        Some(name) => entry
+            .and_then(|e| e.get("binaries"))
+            .and_then(|b| b.get(name)),
         None => entry,
     };
-    entry
+    let Some(entry) = entry else {
+        return (None, false);
+    };
+    let alias = entry
         .get("alias")
         .and_then(Item::as_str)
-        .map(str::to_string)
+        .map(str::to_string);
+    let appimage = entry
+        .get("appimage")
+        .and_then(Item::as_bool)
+        .unwrap_or(false);
+    (alias, appimage)
 }
 
 /// Remove an entry without creating anything that was missing. Returns whether it removed.
@@ -554,7 +604,7 @@ tool-cli = "latest"
     #[test]
     fn writing_a_bare_repo_keeps_the_file_to_one_line() {
         let mut d = DocumentMut::new();
-        set_spec(&mut d, "sharkdp/bat", None, spec_value(None, None)).unwrap();
+        set_spec(&mut d, "sharkdp/bat", None, spec_value(None, None, false)).unwrap();
 
         assert_eq!(d.to_string(), "[tools]\n\"sharkdp/bat\" = \"latest\"\n");
     }
@@ -566,7 +616,7 @@ tool-cli = "latest"
             &mut d,
             "BurntSushi/ripgrep",
             None,
-            spec_value(Some("14.1.0"), Some("rg")),
+            spec_value(Some("14.1.0"), Some("rg"), false),
         )
         .unwrap();
 
@@ -592,14 +642,14 @@ tool-cli = "latest"
             &mut d,
             "acme/tool",
             Some("tool-cli"),
-            spec_value(None, None),
+            spec_value(None, None, false),
         )
         .unwrap();
         set_spec(
             &mut d,
             "acme/tool",
             Some("tool-server"),
-            spec_value(Some("v1.1.0"), None),
+            spec_value(Some("v1.1.0"), None, false),
         )
         .unwrap();
 
@@ -623,7 +673,7 @@ tool-cli = "latest"
             &mut d,
             "sharkdp/bat",
             None,
-            spec_value(Some("v0.25.0"), None),
+            spec_value(Some("v0.25.0"), None, false),
         )
         .unwrap();
 
@@ -636,17 +686,61 @@ tool-cli = "latest"
     }
 
     #[test]
+    fn an_appimage_row_round_trips_and_survives_a_repin() {
+        let mut d = doc("[tools]\n");
+        set_spec(
+            &mut d,
+            "xournalpp/xournalpp",
+            None,
+            spec_value(None, None, true),
+        )
+        .unwrap();
+        assert!(
+            d.to_string()
+                .contains(r#""xournalpp/xournalpp" = { appimage = true }"#)
+        );
+        assert!(
+            parse(&d.to_string())
+                .get("xournalpp/xournalpp", None)
+                .unwrap()
+                .appimage
+        );
+
+        let (alias, appimage) = existing_extras(&d, "xournalpp/xournalpp", None);
+        set_spec(
+            &mut d,
+            "xournalpp/xournalpp",
+            None,
+            spec_value(Some("v1.3.5"), alias.as_deref(), appimage),
+        )
+        .unwrap();
+        let row = parse(&d.to_string())
+            .get("xournalpp/xournalpp", None)
+            .unwrap();
+        assert_eq!(row.tag.as_deref(), Some("v1.3.5"));
+        assert!(row.appimage);
+
+        // A plain row is not an AppImage one.
+        assert!(
+            !parse("[tools]\n\"sharkdp/bat\" = \"latest\"\n")
+                .get("sharkdp/bat", None)
+                .unwrap()
+                .appimage
+        );
+    }
+
+    #[test]
     fn clearing_a_pin_keeps_the_alias() {
         let mut d = doc(r#"[tools]
 "BurntSushi/ripgrep" = { tag = "14.1.0", alias = "rg" }
 "#);
 
-        let alias = existing_alias(&d, "BurntSushi/ripgrep", None);
+        let (alias, _) = existing_extras(&d, "BurntSushi/ripgrep", None);
         set_spec(
             &mut d,
             "BurntSushi/ripgrep",
             None,
-            spec_value(None, alias.as_deref()),
+            spec_value(None, alias.as_deref(), false),
         )
         .unwrap();
 
@@ -666,7 +760,13 @@ tool-cli = "latest"
         let binary = listed_binary(&d, "BurntSushi/ripgrep", Some("ripgrep"));
         assert_eq!(binary, None);
 
-        set_spec(&mut d, "BurntSushi/ripgrep", binary, spec_value(None, None)).unwrap();
+        set_spec(
+            &mut d,
+            "BurntSushi/ripgrep",
+            binary,
+            spec_value(None, None, false),
+        )
+        .unwrap();
         assert_eq!(
             d.to_string(),
             "[tools]\n\"BurntSushi/ripgrep\" = \"latest\"\n"

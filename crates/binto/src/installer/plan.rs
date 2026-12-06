@@ -47,6 +47,10 @@ pub struct Target {
     skip_stems: Vec<String>,
     /// Ask before taking over a binary of the same name found on `$PATH`.
     confirm_unmanaged: bool,
+    /// Pick among the release's AppImages only: `--appimage`, or an update of one.
+    only_appimage: bool,
+    /// Keep it out of the application menu: `--no-desktop`, remembered across updates.
+    no_desktop: bool,
 }
 
 /// What [`resolve`] found.
@@ -77,20 +81,34 @@ impl Target {
             install_dir,
             skip_stems: Vec::new(),
             confirm_unmanaged: false,
+            only_appimage: false,
+            no_desktop: false,
         }
     }
 
     /// Replace a tracked tool, in its own directory and under its own name.
+    /// An AppImage stays an AppImage, even once the release ships an archive that would
+    /// outrank it — its desktop entry depends on it.
     pub fn update(entry: ToolEntry, source: ReleaseSource, default_dir: &Path) -> Self {
         Self {
             repo: entry.repo.clone(),
             install_dir: entry.install_dir(default_dir).to_path_buf(),
             source,
+            only_appimage: was_appimage(&entry),
+            no_desktop: entry.no_desktop,
             existing: Some(entry),
             alias: None,
             skip_stems: Vec::new(),
             confirm_unmanaged: false,
         }
+    }
+
+    /// Apply `binto install`'s AppImage flags. Each only adds to what an update of a tracked
+    /// tool already carries.
+    pub fn with_appimage_flags(mut self, only_appimage: bool, no_desktop: bool) -> Self {
+        self.only_appimage |= only_appimage;
+        self.no_desktop |= no_desktop;
+        self
     }
 
     /// The target for `binto install <repo>`, checked against what's already tracked before
@@ -190,18 +208,34 @@ impl Target {
     }
 
     /// The release's assets this target may pick from: all of them, less the binaries the
-    /// repo already has tracked.
+    /// repo already has tracked, and only its AppImages when asked.
     fn candidates<'r>(&self, release: &'r Release) -> Cow<'r, Release> {
-        if self.skip_stems.is_empty() {
+        if self.skip_stems.is_empty() && !self.only_appimage {
             return Cow::Borrowed(release);
         }
         let mut release = release.clone();
         release.assets.retain(|a| {
             let stem = AssetName::new(&a.name).stem(Some(&release.tag_name));
-            !self.skip_stems.contains(&stem)
+            !self.skip_stems.contains(&stem) && (!self.only_appimage || is_appimage(&a.name))
         });
         Cow::Owned(release)
     }
+}
+
+/// Whether a tracked tool is an AppImage: by the asset it came from, or — adopted, so it
+/// came from none — by the file itself.
+fn was_appimage(entry: &ToolEntry) -> bool {
+    if entry.asset_pattern.is_empty() {
+        crate::appimage::kind(&entry.install_path).is_some()
+    } else {
+        is_appimage(&entry.asset_pattern)
+    }
+}
+
+/// Whether an asset name (or the pattern recorded from one) is an AppImage.
+pub fn is_appimage(name: &str) -> bool {
+    use crate::matcher::facts::{AssetKind, Format};
+    AssetName::new(name).facts().kind == AssetKind::Installable(Format::AppImage)
 }
 
 /// The error for installing a tool that is already tracked.
@@ -322,7 +356,7 @@ pub fn spec_for(
     target: &Target,
     release: Release,
     etag: Option<String>,
-    prefer_libc: Libc,
+    prefer: &Preferences,
     prompter: &dyn Prompter,
 ) -> Result<InstallSpec> {
     let existing = target.existing.as_ref();
@@ -332,7 +366,7 @@ pub fn spec_for(
         existing.map(ToolEntry::previous_choice),
         &target.repo,
         &format!("Pick an asset for {}", target.label()),
-        prefer_libc,
+        prefer.libc,
         prompter,
     )
     .map_err(|e| explain_no_asset(target, e))?;
@@ -362,7 +396,25 @@ pub fn spec_for(
         variant: selected.variant,
         etag,
         replaces: existing.cloned(),
+        desktop: prefer.desktop_integration && !target.no_desktop,
+        no_desktop: target.no_desktop,
     })
+}
+
+/// The config settings that shape an [`InstallSpec`].
+pub struct Preferences {
+    pub libc: Libc,
+    /// Add installed AppImages to the application menu.
+    pub desktop_integration: bool,
+}
+
+impl Preferences {
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        Self {
+            libc: config.prefer_libc,
+            desktop_integration: config.desktop_integration,
+        }
+    }
 }
 
 /// With the tracked binaries filtered out, finding no asset means every one the release
@@ -372,6 +424,12 @@ fn explain_no_asset(target: &Target, err: anyhow::Error) -> anyhow::Error {
         err.downcast_ref::<BintoError>(),
         Some(BintoError::NoCompatibleAssets { .. })
     );
+    if nothing_left && target.only_appimage && target.skip_stems.is_empty() {
+        return anyhow::anyhow!(
+            "{} ships no AppImage for this platform in this release",
+            target.repo
+        );
+    }
     if target.skip_stems.is_empty() || !nothing_left {
         return err;
     }
@@ -426,6 +484,8 @@ mod tests {
             etag: None,
             last_checked: None,
             published_at: None,
+            extra_files: Vec::new(),
+            no_desktop: false,
         }
     }
 
@@ -457,8 +517,95 @@ mod tests {
         "lutgen-studio-v1.2.0-x86_64-unknown-linux-gnu.tar.gz",
     ];
 
+    const PREFS: Preferences = Preferences {
+        libc: Libc::Gnu,
+        desktop_integration: true,
+    };
+
     fn spec(target: &Target, rel: Release) -> InstallSpec {
-        spec_for(target, rel, None, Libc::Gnu, &AssumeYes).unwrap()
+        spec_for(target, rel, None, &PREFS, &AssumeYes).unwrap()
+    }
+
+    const XOURNALPP: &[&str] = &[
+        "xournalpp-1.3.5-x86_64.AppImage",
+        "xournalpp-1.3.5-x86_64.AppImage.zsync",
+        "xournalpp-1.3.5-x86_64-linux.tar.gz",
+    ];
+
+    #[test]
+    fn an_archive_still_beats_an_appimage_by_default() {
+        let target = Target::fresh("xournalpp/xournalpp", latest(), None, bin());
+        let s = spec(&target, release("v1.3.5", XOURNALPP));
+        assert_eq!(s.asset.name, "xournalpp-1.3.5-x86_64-linux.tar.gz");
+    }
+
+    #[test]
+    fn appimage_flag_picks_the_appimage_and_integrates_it() {
+        let target = Target::fresh("xournalpp/xournalpp", latest(), None, bin())
+            .with_appimage_flags(true, false);
+        let s = spec(&target, release("v1.3.5", XOURNALPP));
+        assert_eq!(s.asset.name, "xournalpp-1.3.5-x86_64.AppImage");
+        assert!(s.desktop && !s.no_desktop);
+    }
+
+    #[test]
+    fn appimage_flag_on_a_release_without_one_says_so() {
+        let target =
+            Target::fresh("sharkdp/fd", latest(), None, bin()).with_appimage_flags(true, false);
+        let err = spec_for(&target, release("v10.2.0", FD), None, &PREFS, &AssumeYes)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("no AppImage"), "{err}");
+    }
+
+    /// The pattern fast-path keeps an AppImage on its AppImage, but should it miss, the
+    /// ranking must not hand the tool an archive and orphan its desktop entry.
+    #[test]
+    fn an_installed_appimage_updates_to_an_appimage_and_keeps_no_desktop() {
+        let mut installed = entry(
+            "xournalpp/xournalpp",
+            "xournalpp",
+            "xournalpp",
+            "/b/xournalpp",
+        );
+        installed.asset_pattern = "xournalpp-*-x86_64.AppImage-renamed".to_string();
+        installed.no_desktop = true;
+        let target = Target::update(installed.clone(), latest(), &bin());
+        assert!(!target.only_appimage, "pattern no longer ends in .AppImage");
+
+        installed.asset_pattern = "xournalpp-*-x86_64.AppImage".to_string();
+        let target = Target::update(installed, latest(), &bin());
+        let s = spec(
+            &target,
+            release(
+                "v1.4.0",
+                &[
+                    "xournalpp-1.4.0-x86_64-linux.tar.gz",
+                    "xournalpp-1.4.0-x86_64.AppImage",
+                ],
+            ),
+        );
+        assert_eq!(s.asset.name, "xournalpp-1.4.0-x86_64.AppImage");
+        assert!(!s.desktop && s.no_desktop);
+    }
+
+    #[test]
+    fn desktop_integration_off_in_config_is_not_remembered_as_no_desktop() {
+        let target = Target::fresh("xournalpp/xournalpp", latest(), None, bin())
+            .with_appimage_flags(true, false);
+        let prefs = Preferences {
+            desktop_integration: false,
+            ..PREFS
+        };
+        let s = spec_for(
+            &target,
+            release("v1.3.5", XOURNALPP),
+            None,
+            &prefs,
+            &AssumeYes,
+        )
+        .unwrap();
+        assert!(!s.desktop && !s.no_desktop);
     }
 
     #[test]
@@ -567,15 +714,9 @@ mod tests {
         ]);
         let target =
             Target::for_install(&st, "ozwaldorf/lutgen", latest(), None, bin(), &bin()).unwrap();
-        let err = spec_for(
-            &target,
-            release("v1.2.0", LUTGEN),
-            None,
-            Libc::Gnu,
-            &AssumeYes,
-        )
-        .err()
-        .unwrap();
+        let err = spec_for(&target, release("v1.2.0", LUTGEN), None, &PREFS, &AssumeYes)
+            .err()
+            .unwrap();
         assert!(err.to_string().contains("already managed"), "{err}");
     }
 

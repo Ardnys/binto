@@ -306,6 +306,7 @@ const NOT_A_BINARY_EXTENSIONS: &[(&str, &str)] = &[
     (".rb", "ruby"),           // some peeps put ruby scripts in releases
     (".asar", "asar"),         // electron app archive
     (".blockmap", "blockmap"), // electron related something
+    (".zsync", "zsync"),       // AppImage delta-update metadata, next to the `.AppImage`
 ];
 
 // TODO: when an archive is implemented, remove them from this list
@@ -318,6 +319,10 @@ const UNSUPPORTED_ARCHIVES: &[(&str, &str)] = &[
     (".tar.lz4", "tar.lz4"),
     (".tar.lzma", "tar.lzma"),
     (".7z", "7z"),
+    // tar.bz2 by another name. Every one seen in the wild is a macOS bundle, often named
+    // without an OS token, so reading it as raw would install it on Linux.
+    (".tbz2", "tbz2"),
+    (".tbz", "tbz"),
     (".gz", "gz"),
     (".xz", "xz"),
     (".bz2", "bz2"),
@@ -1013,6 +1018,8 @@ mod tests {
             ("tool-x86_64-linux.tar.zst", "tar.zst"),
             ("tool-linux-amd64.gz", "gz"),
             ("tool-linux-amd64.7z", "7z"),
+            ("ownCloud-7.1.1.19543-x86_64.pkg.tbz", "tbz"),
+            ("tool-macos.tbz2", "tbz2"),
         ] {
             assert_eq!(
                 parse(name).kind,
@@ -1037,6 +1044,8 @@ mod tests {
             ("release-notes.md", "md"),
             ("tool-manifest.yaml", "yaml"),
             ("tool-linux-amd64.wasm", "wasm"),
+            // Read as raw, it outranked the AppImage it describes.
+            ("waywallen-0.3.9-x86_64.AppImage.zsync", "zsync"),
         ] {
             assert_eq!(parse(name).kind, AssetKind::NotABinary(ext), "{name}");
         }

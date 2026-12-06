@@ -1,4 +1,5 @@
 mod adopt;
+mod appimage;
 mod clean;
 mod cli;
 mod config;
@@ -136,9 +137,20 @@ async fn run(cli: Cli) -> Result<()> {
             to,
             prerelease,
             yes,
+            appimage,
+            no_desktop,
         } => {
             let repo = parse_repo(&repo)?;
-            install::cmd_install(&repo, tag, alias, to, prerelease, yes, &config).await?;
+            let options = install::InstallOptions {
+                tag,
+                alias,
+                to,
+                include_prerelease: prerelease,
+                assume_yes: yes,
+                appimage,
+                no_desktop,
+            };
+            install::cmd_install(&repo, options, &config).await?;
         }
         Commands::List { json } => {
             cmd_list(json, &config)?;
@@ -398,9 +410,9 @@ fn cmd_list(json: bool, _config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Delete a managed tool's binary from disk and drop it from `state`. Does NOT save state or
-/// touch the manifest — callers run it inside `State::try_mutate` (and `sync --prune`
-/// deliberately leaves the manifest alone). Returns the removed entry so callers can sync the manifest by repo.
+/// Delete a managed tool's binary, and the files installed with it, from disk and drop it
+/// from `state`. Does NOT save state or touch the manifest — callers run it inside
+/// `State::try_mutate` (and `sync --prune` deliberately leaves the manifest alone). Returns the removed entry so callers can sync the manifest by repo.
 /// Shared by `binto remove` and `binto sync --prune`.
 pub fn remove_tool(state: &mut State, name: &str) -> Result<ToolEntry> {
     let entry = state.require(name)?.clone();
@@ -414,6 +426,8 @@ pub fn remove_tool(state: &mut State, name: &str) -> Result<ToolEntry> {
             entry.install_path.display()
         ));
     }
+    // The desktop entry and icon go with it, or the menu keeps a launcher for nothing.
+    appimage::remove_files(&entry.extra_files);
 
     state.remove(name);
     Ok(entry)

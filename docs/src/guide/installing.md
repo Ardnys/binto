@@ -61,8 +61,54 @@ the manifest.
 **`--prerelease`** includes pre-releases in the release list. Set
 [`include_prereleases`](../reference/configuration.md) to make that the default.
 
+**`--appimage`** installs the release's AppImage even when an archive or plain binary would
+normally win. It's an error if the release has no AppImage for your platform. Updates then stay
+on the AppImage. See [AppImages](#appimages).
+
+**`--no-desktop`** skips the application-menu entry for an AppImage. binto remembers the choice,
+so updates skip it too. To get the entry back, remove the tool and install it again.
+
 **`-y, --yes`** never asks: binto takes the latest release (unless `-t` is given), the best
 asset, and installs over an unmanaged binary of the same name.
+
+## AppImages
+
+An archive or plain binary is preferred over an AppImage; binto picks the AppImage when it's the
+only fit for your machine, or when you pass `--appimage`
+(see [How binto picks an asset](../concepts/asset-selection.md)). A tool installed as an
+AppImage stays an AppImage when updated. In the [manifest](manifest.md) it's recorded as
+`{ appimage = true }`, so `binto sync` on another machine picks the AppImage again.
+
+### Application menu entry
+
+When binto installs an AppImage it also adds it to your application menu. The app's own
+`.desktop` entry is copied to `~/.local/share/applications/binto-<name>.desktop`, rewritten so
+it launches the installed file, and the app's icon is copied to
+`~/.local/share/binto/icons/<name>.png` (or `.svg` / `.svgz`). Launchers pick the entry up
+without logging out. If the entry declares MIME types, binto also runs `update-desktop-database`
+(best effort) so "Open with" knows about the app. Both paths follow `XDG_DATA_HOME`.
+
+Nothing is executed to do this: binto reads the AppImage's contents directly. Updates refresh
+the entry and icon, and `binto remove`, `binto sync --prune` and `binto uninstall` delete them
+along with the tool.
+
+To turn the menu entry off for one tool use `--no-desktop`; to turn it off everywhere set
+[`desktop_integration = false`](../reference/configuration.md) (this isn't remembered per tool).
+
+binto also follows the AppImage opt-outs and skips the entry when:
+
+- `$XDG_DATA_HOME/appimagekit/no_desktopintegration`, `/usr/share/appimagekit/no_desktopintegration`
+  or `/etc/appimagekit/no_desktopintegration` exists;
+- `appimaged` is running;
+- the app's desktop file says `X-AppImage-Integrate=false`.
+
+### Requirements
+
+AppImages need FUSE to run. If neither `fusermount3` nor `fusermount` is on your `PATH`, binto
+warns and suggests installing your distribution's `fuse3` package, or running the app with
+`APPIMAGE_EXTRACT_AND_RUN=1`.
+
+AppImage delta-update metadata (`.zsync` files) is never installed.
 
 ## Repositories with several binaries
 

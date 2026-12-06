@@ -222,7 +222,13 @@ fn plan_one(target: &Target, resolution: Result<Resolution>, ctx: &Ctx<'_>) -> R
             }));
         }
     };
-    let spec = plan::spec_for(target, release, etag, ctx.config.prefer_libc, ctx.prompter)?;
+    let spec = plan::spec_for(
+        target,
+        release,
+        etag,
+        &plan::Preferences::from_config(ctx.config),
+        ctx.prompter,
+    )?;
     if target.confirm_unmanaged() && !take_over_unmanaged(&spec, ctx.prompter)? {
         return Ok(Planned::Done(Outcome::Declined {
             name: spec.install_name().to_string(),

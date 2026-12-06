@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use chrono::Utc;
 
+use crate::appimage;
 use crate::error::BintoError;
 use crate::github::types::{Asset, Release};
 use crate::installer::extract::ArchiveKind;
@@ -55,6 +56,17 @@ impl Drop for InstallGuard {
     }
 }
 
+/// Delete what the replaced install wrote that this one didn't — an icon that went from svg
+/// to png, or a menu entry the tool no longer gets.
+fn drop_stale(previous: &[PathBuf], current: &[PathBuf]) {
+    let stale: Vec<PathBuf> = previous
+        .iter()
+        .filter(|p| !current.contains(p))
+        .cloned()
+        .collect();
+    appimage::remove_files(&stale);
+}
+
 pub struct InstallResult {
     pub tool_entry: ToolEntry,
     pub installed_path: PathBuf,
@@ -97,6 +109,11 @@ pub struct InstallSpec {
     etag: Option<String>,
     /// The tracked entry this replaces, for an update.
     replaces: Option<ToolEntry>,
+    /// Add an AppImage to the application menu.
+    desktop: bool,
+    /// The user asked for `--no-desktop`, which outlives this install. Unlike `desktop`,
+    /// not set by the config switch.
+    no_desktop: bool,
 }
 
 impl InstallSpec {
@@ -170,14 +187,49 @@ impl InstallSpec {
 
         let installed_path =
             binary::atomic_install(&binary_src, &self.install_dir, &self.install_name)?;
+        let extra_files = self.integrate(&installed_path);
 
         // Guard drops with `dl`, removing the temp files (it owns the cache paths, not
         // installed_path).
         Ok(InstallResult {
-            tool_entry: self.tool_entry(&installed_path, dl.sha256.clone()),
+            tool_entry: self.tool_entry(&installed_path, dl.sha256.clone(), extra_files),
             installed_path,
             variant: self.variant.clone(),
         })
+    }
+
+    /// Add an installed AppImage to the application menu. Returns the files the tool now
+    /// owns besides its binary.
+    fn integrate(&self, installed: &Path) -> Vec<PathBuf> {
+        let kind = appimage::kind(installed);
+        if kind.is_some() {
+            appimage::fuse_hint();
+        }
+        let outcome = match kind {
+            Some(appimage::Kind::Type2) if self.desktop => appimage::integrate(
+                installed,
+                &self.install_name,
+                &self.repo,
+                &self.release.tag_name,
+            ),
+            _ => appimage::Integration::Declined,
+        };
+        let previous = self
+            .replaces
+            .as_ref()
+            .map_or(&[][..], |e| e.extra_files.as_slice());
+        match outcome {
+            appimage::Integration::Added(files) => {
+                drop_stale(previous, &files);
+                files
+            }
+            appimage::Integration::Declined => {
+                drop_stale(previous, &[]);
+                Vec::new()
+            }
+            // The old entry launches the same path, now holding the new version: keep it.
+            appimage::Integration::Failed => previous.to_vec(),
+        }
     }
 
     /// A cache path of this spec's own. Keyed by the install name (unique per tracked tool)
@@ -211,7 +263,12 @@ impl InstallSpec {
     }
 
     /// The state entry recording this installation.
-    fn tool_entry(&self, installed_path: &Path, sha256: Option<String>) -> ToolEntry {
+    fn tool_entry(
+        &self,
+        installed_path: &Path,
+        sha256: Option<String>,
+        extra_files: Vec<PathBuf>,
+    ) -> ToolEntry {
         ToolEntry {
             repo: self.repo.clone(),
             installed_tag: self.release.tag_name.clone(),
@@ -225,6 +282,8 @@ impl InstallSpec {
             etag: self.etag.clone(),
             last_checked: Some(Utc::now()),
             published_at: Some(self.release.published_at),
+            extra_files,
+            no_desktop: self.no_desktop,
         }
     }
 

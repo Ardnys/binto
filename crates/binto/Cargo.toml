@@ -29,7 +29,7 @@ sha2 = "0.10"
 hex = "0.4"
 tar = "0.4"
 flate2 = "1"
-liblzma = "0.3"
+liblzma = "0.4"
 bzip2 = "0.4"
 zip = { version = "2", default-features = false, features = [
 	"deflate",
@@ -46,6 +46,14 @@ thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 glob = "0.3"
 walkdir = "2"
+# `error-strings` or every backhand error displays as an empty string.
+backhand = { version = "0.25", default-features = false, features = [
+	"error-strings",
+	"gzip",
+	"lz4",
+	"xz",
+	"zstd",
+] }
 indexmap = { version = "2", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = [

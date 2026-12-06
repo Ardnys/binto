@@ -65,6 +65,7 @@ fn target(row: ManifestEntry, config: &Config) -> Target {
         },
     };
     Target::fresh(row.repo, source, row.alias, config.install_dir.clone())
+        .with_appimage_flags(row.appimage, false)
 }
 
 /// Remove managed tools whose repo is no longer in the manifest (the manifest is the source

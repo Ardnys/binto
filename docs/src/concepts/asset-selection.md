@@ -34,6 +34,11 @@ equal:
 A worse rank on one point is never made up for by a better rank on a later one: a
 `.tar.gz` for the wrong libc doesn't beat a `.zip` for the right one.
 
+An AppImage is therefore only picked when it's the only fit, or when you ask for it with
+`binto install --appimage` (an error if the release has none for your platform). See
+[AppImages](../guide/installing.md#appimages). `.zsync` files, which are AppImage update
+metadata, are never installed.
+
 ## When it can't decide
 
 If two assets end up equal on all four, binto doesn't guess. It shows you the candidates and
@@ -46,4 +51,4 @@ because the release has no glibc one.
 
 binto remembers the asset it installed. When you update, it looks for the same kind of asset
 in the new release, so you aren't asked again just because the version in the file name
-changed.
+changed. A tool installed as an AppImage keeps getting AppImages.

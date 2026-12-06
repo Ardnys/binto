@@ -43,6 +43,12 @@ pub enum Commands {
         /// Non-interactive: auto-pick the asset, skip prompts, and use the latest release if no -t
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Install the release's AppImage, even when it also ships an archive
+        #[arg(long)]
+        appimage: bool,
+        /// Don't add an AppImage to the application menu
+        #[arg(long)]
+        no_desktop: bool,
     },
 
     /// Show all managed tools with installed version and update status

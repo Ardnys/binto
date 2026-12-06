@@ -86,7 +86,7 @@ async fn update_one(entry: ToolEntry, force: bool, config: &Config) -> Result<()
 
     if let (Some(tag), Some(previous)) = (pin, installed.first().and_then(|d| d.replaced.as_ref()))
     {
-        Manifest::set_tag_and_save(&previous.repo, previous.binary(), None)?;
+        Manifest::set_tag_and_save(&previous.repo, previous.binary(), None, None)?;
         print_info(&format!("Cleared pin on {name} (was {tag})."));
     }
     Ok(())
