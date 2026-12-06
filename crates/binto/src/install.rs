@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::config::{self, Config};
-use crate::installer::plan::{ReleaseSource, Target, is_appimage};
+use crate::installer::plan::{ReleaseSource, Target};
 use crate::installer::run::{Ctx, Installed, run};
 use crate::manifest::Manifest;
 use crate::output::print_warning;
 use crate::reporter::{self, DownloadReporter, report};
-use crate::state::State;
+use crate::state::{InstalledKind, State};
 
 /// `binto install`'s flags.
 pub struct InstallOptions {
@@ -82,7 +82,7 @@ fn record_in_manifest(
 ) -> Result<()> {
     // An AppImage is recorded as one, so `sync` elsewhere doesn't pick an archive that
     // happens to outrank it. A re-pin may have switched it either way (`--appimage`).
-    let appimage = is_appimage(&done.result.tool_entry.asset_pattern);
+    let appimage = done.result.tool_entry.kind == InstalledKind::AppImage;
     if let Some(previous) = &done.replaced {
         // By the stem it was tracked under, which names its manifest row even if this
         // release spells its asset differently; on a plain one-binary row the manifest maps

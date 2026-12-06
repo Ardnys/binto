@@ -18,7 +18,7 @@ use crate::installer::extract::ArchiveKind;
 use crate::matcher::facts::AssetName;
 use crate::matcher::pattern::asset_to_pattern;
 use crate::output::{print_info, print_warning};
-use crate::state::ToolEntry;
+use crate::state::{InstalledKind, ToolEntry};
 use extract::{BinarySearchResult, find_binary};
 use reporter::{Prompter, Reporter};
 
@@ -187,12 +187,20 @@ impl InstallSpec {
 
         let installed_path =
             binary::atomic_install(&binary_src, &self.install_dir, &self.install_name)?;
-        let extra_files = self.integrate(&installed_path);
+        // What the file is, not what its asset was called: releases don't always spell
+        // `.AppImage`.
+        let appimage = appimage::kind(&installed_path);
+        let extra_files = self.integrate(&installed_path, appimage);
 
         // Guard drops with `dl`, removing the temp files (it owns the cache paths, not
         // installed_path).
         Ok(InstallResult {
-            tool_entry: self.tool_entry(&installed_path, dl.sha256.clone(), extra_files),
+            tool_entry: self.tool_entry(
+                &installed_path,
+                InstalledKind::from(appimage),
+                dl.sha256.clone(),
+                extra_files,
+            ),
             installed_path,
             variant: self.variant.clone(),
         })
@@ -200,8 +208,7 @@ impl InstallSpec {
 
     /// Add an installed AppImage to the application menu. Returns the files the tool now
     /// owns besides its binary.
-    fn integrate(&self, installed: &Path) -> Vec<PathBuf> {
-        let kind = appimage::kind(installed);
+    fn integrate(&self, installed: &Path, kind: Option<appimage::Kind>) -> Vec<PathBuf> {
         if kind.is_some() {
             appimage::fuse_hint();
         }
@@ -266,6 +273,7 @@ impl InstallSpec {
     fn tool_entry(
         &self,
         installed_path: &Path,
+        kind: InstalledKind,
         sha256: Option<String>,
         extra_files: Vec<PathBuf>,
     ) -> ToolEntry {
@@ -278,6 +286,7 @@ impl InstallSpec {
             // entries apart even when one carries an `--alias`.
             stem: AssetName::new(&self.asset.name).stem(Some(&self.release.tag_name)),
             asset_pattern: asset_to_pattern(&self.asset.name, &self.release.tag_name),
+            kind,
             installed_sha256: sha256,
             etag: self.etag.clone(),
             last_checked: Some(Utc::now()),

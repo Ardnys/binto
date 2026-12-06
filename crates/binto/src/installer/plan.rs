@@ -18,7 +18,7 @@ use crate::installer::{InstallSpec, default_binary_name};
 use crate::matcher::facts::{AssetName, detect_arch};
 use crate::output::{print_info, print_warning};
 use crate::picker;
-use crate::state::{State, ToolEntry};
+use crate::state::{InstalledKind, State, ToolEntry};
 
 /// Which release a [`Target`] asks for.
 pub enum ReleaseSource {
@@ -94,7 +94,7 @@ impl Target {
             repo: entry.repo.clone(),
             install_dir: entry.install_dir(default_dir).to_path_buf(),
             source,
-            only_appimage: was_appimage(&entry),
+            only_appimage: entry.kind == InstalledKind::AppImage,
             no_desktop: entry.no_desktop,
             existing: Some(entry),
             alias: None,
@@ -222,18 +222,8 @@ impl Target {
     }
 }
 
-/// Whether a tracked tool is an AppImage: by the asset it came from, or — adopted, so it
-/// came from none — by the file itself.
-fn was_appimage(entry: &ToolEntry) -> bool {
-    if entry.asset_pattern.is_empty() {
-        crate::appimage::kind(&entry.install_path).is_some()
-    } else {
-        is_appimage(&entry.asset_pattern)
-    }
-}
-
-/// Whether an asset name (or the pattern recorded from one) is an AppImage.
-pub fn is_appimage(name: &str) -> bool {
+/// Whether an asset is an AppImage, by its name.
+fn is_appimage(name: &str) -> bool {
     use crate::matcher::facts::{AssetKind, Format};
     AssetName::new(name).facts().kind == AssetKind::Installable(Format::AppImage)
 }
@@ -480,6 +470,7 @@ mod tests {
             binary_name: name.to_string(),
             stem: stem.to_string(),
             asset_pattern: String::new(),
+            kind: InstalledKind::Executable,
             installed_sha256: None,
             etag: None,
             last_checked: None,
@@ -559,7 +550,8 @@ mod tests {
     }
 
     /// The pattern fast-path keeps an AppImage on its AppImage, but should it miss, the
-    /// ranking must not hand the tool an archive and orphan its desktop entry.
+    /// ranking must not hand the tool an archive and orphan its desktop entry. What was
+    /// installed decides, not what the pattern looks like.
     #[test]
     fn an_installed_appimage_updates_to_an_appimage_and_keeps_no_desktop() {
         let mut installed = entry(
@@ -568,12 +560,13 @@ mod tests {
             "xournalpp",
             "/b/xournalpp",
         );
-        installed.asset_pattern = "xournalpp-*-x86_64.AppImage-renamed".to_string();
+        installed.asset_pattern = "xournalpp-*-x86_64.AppImage".to_string();
         installed.no_desktop = true;
         let target = Target::update(installed.clone(), latest(), &bin());
-        assert!(!target.only_appimage, "pattern no longer ends in .AppImage");
+        assert!(!target.only_appimage, "recorded as a plain executable");
 
-        installed.asset_pattern = "xournalpp-*-x86_64.AppImage".to_string();
+        installed.asset_pattern = "xournalpp-*-x86_64".to_string();
+        installed.kind = InstalledKind::AppImage;
         let target = Target::update(installed, latest(), &bin());
         let s = spec(
             &target,

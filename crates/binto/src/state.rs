@@ -32,6 +32,13 @@ pub struct ToolEntry {
     #[serde(default)]
     pub stem: String,
     pub asset_pattern: String,
+    /// What the installed file is, read off the file when it was installed. Lets an
+    /// update keep an AppImage an AppImage without guessing from the asset name.
+    ///
+    /// Missing from entries written by binto 0.4 and earlier; [`State::load`] reads those
+    /// off the file instead.
+    #[serde(default)]
+    pub kind: InstalledKind,
     pub installed_sha256: Option<String>,
     pub etag: Option<String>,
     pub last_checked: Option<DateTime<Utc>>,
@@ -47,6 +54,34 @@ pub struct ToolEntry {
 
 fn is_false(b: &bool) -> bool {
     !b
+}
+
+/// What an installed tool's file is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstalledKind {
+    /// A plain executable.
+    #[default]
+    Executable,
+    /// An AppImage, of either type. Only type 2 ones go in the application menu.
+    AppImage,
+}
+
+impl InstalledKind {
+    /// What the file at `path` is, by its magic bytes. A missing or unreadable file is an
+    /// `Executable`: nothing about it says otherwise.
+    pub fn of(path: &Path) -> Self {
+        Self::from(crate::appimage::kind(path))
+    }
+}
+
+impl From<Option<crate::appimage::Kind>> for InstalledKind {
+    fn from(appimage: Option<crate::appimage::Kind>) -> Self {
+        match appimage {
+            Some(_) => Self::AppImage,
+            None => Self::Executable,
+        }
+    }
 }
 
 impl ToolEntry {
@@ -98,7 +133,35 @@ impl State {
         let raw = std::fs::read_to_string(&path)
             .with_context(|| format!("failed to read {}", path.display()))?;
 
-        toml::from_str(&raw).map_err(|e| BintoError::StateCorrupted(e.to_string()).into())
+        Self::parse(&raw)
+    }
+
+    /// Parse a state file. An entry written before `kind` was recorded gets it read off its
+    /// file, once: the next save writes it down.
+    fn parse(raw: &str) -> Result<Self> {
+        let corrupted = |e: toml::de::Error| -> anyhow::Error {
+            BintoError::StateCorrupted(e.to_string()).into()
+        };
+        let table: toml::Table = toml::from_str(raw).map_err(corrupted)?;
+        let unrecorded: Vec<String> = table
+            .get("tools")
+            .and_then(toml::Value::as_table)
+            .map(|tools| {
+                tools
+                    .iter()
+                    .filter(|(_, entry)| entry.get("kind").is_none())
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut state: State = table.try_into().map_err(corrupted)?;
+        for name in unrecorded {
+            if let Some(entry) = state.tools.get_mut(&name) {
+                entry.kind = InstalledKind::of(&entry.install_path);
+            }
+        }
+        Ok(state)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -212,6 +275,7 @@ mod tests {
             binary_name: name.to_string(),
             stem: name.to_string(),
             asset_pattern: String::new(),
+            kind: InstalledKind::Executable,
             installed_sha256: None,
             etag: None,
             last_checked: None,
@@ -316,6 +380,64 @@ asset_pattern = "bat-*-x86_64-unknown-linux-gnu.tar.gz"
         let back: ToolEntry = toml::from_str(&toml::to_string(&appimage).unwrap()).unwrap();
         assert_eq!(back.extra_files, appimage.extra_files);
         assert!(back.no_desktop);
+    }
+
+    fn tool_toml(name: &str, path: &Path, kind: Option<&str>) -> String {
+        let kind = kind
+            .map(|k| format!("kind = \"{k}\"\n"))
+            .unwrap_or_default();
+        format!(
+            "[tools.{name}]\nrepo = \"o/{name}\"\ninstalled_tag = \"v1\"\n\
+             install_path = \"{}\"\nbinary_name = \"{name}\"\nasset_pattern = \"\"\n{kind}",
+            path.display()
+        )
+    }
+
+    /// Entries written by binto 0.4 don't say what they are: the file does.
+    #[test]
+    fn an_entry_without_a_kind_is_classified_by_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::write(&app, b"\x7fELF\x02\x01\x01\0AI\x02 rest of the runtime").unwrap();
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, b"\x7fELF\x02\x01\x01\0\0\0\0 plain").unwrap();
+        let gone = dir.path().join("gone");
+
+        let raw = [
+            tool_toml("app", &app, None),
+            tool_toml("tool", &tool, None),
+            tool_toml("gone", &gone, None),
+        ]
+        .concat();
+        let state = State::parse(&raw).unwrap();
+        assert_eq!(state.get("app").unwrap().kind, InstalledKind::AppImage);
+        assert_eq!(state.get("tool").unwrap().kind, InstalledKind::Executable);
+        assert_eq!(state.get("gone").unwrap().kind, InstalledKind::Executable);
+    }
+
+    /// Once recorded, the kind is what was installed; the file isn't read again.
+    #[test]
+    fn a_recorded_kind_is_kept_and_written_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::write(&app, b"\x7fELF\x02\x01\x01\0AI\x02 rest of the runtime").unwrap();
+
+        let state = State::parse(&tool_toml("app", &app, Some("executable"))).unwrap();
+        assert_eq!(state.get("app").unwrap().kind, InstalledKind::Executable);
+
+        let mut appimage = entry("app", None);
+        appimage.kind = InstalledKind::AppImage;
+        let raw = toml::to_string(&appimage).unwrap();
+        assert!(raw.contains("kind = \"appimage\""), "{raw}");
+    }
+
+    #[test]
+    fn a_corrupted_state_file_says_so() {
+        let err = State::parse("[tools.bat]\nrepo = 3\n").unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<BintoError>(),
+            Some(BintoError::StateCorrupted(_))
+        ));
     }
 
     /// The stem is the variant, `binary_name` is the filename — an alias moves one and

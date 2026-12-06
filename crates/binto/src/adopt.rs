@@ -9,7 +9,7 @@ use crate::installer::checksum::sha256_file;
 use crate::installer::extract::is_executable;
 use crate::manifest::Manifest;
 use crate::output::{print_success, print_warning};
-use crate::state::{State, ToolEntry};
+use crate::state::{InstalledKind, State, ToolEntry};
 
 const UNKNOWN_TAG: &str = "unknown";
 
@@ -48,8 +48,7 @@ pub async fn cmd_adopt(path: String, repo: String, config: &Config) -> Result<()
 
     // An AppImage someone downloaded by hand is exactly the one missing from the menu.
     let kind = appimage::kind(&install_path);
-    let is_appimage = kind.is_some();
-    if is_appimage {
+    if kind.is_some() {
         appimage::fuse_hint();
     }
     let extra_files = match kind {
@@ -71,6 +70,7 @@ pub async fn cmd_adopt(path: String, repo: String, config: &Config) -> Result<()
         // `asset_pattern`, the first update fills it in.
         stem: String::new(),
         asset_pattern: String::new(),
+        kind: InstalledKind::from(kind),
         installed_sha256: sha256,
         etag: None,
         last_checked: Some(Utc::now()),
@@ -79,6 +79,7 @@ pub async fn cmd_adopt(path: String, repo: String, config: &Config) -> Result<()
         no_desktop: false,
     };
 
+    let is_appimage = entry.kind == InstalledKind::AppImage;
     State::mutate(|s| s.upsert(entry))?;
 
     // Record the adopted tool in the portable manifest (unpinned) so `binto sync` on another
