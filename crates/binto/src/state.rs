@@ -86,11 +86,12 @@ impl ToolEntry {
             .unwrap_or(true)
     }
 
-    /// Directory the binary should be (re)installed into: the parent of the current
-    /// install path, falling back to `fallback` for entries without a usable parent.
-    /// Keeps adopted tools (which may live outside the default dir) in place.
-    pub fn install_dir<'a>(&'a self, fallback: &'a Path) -> &'a Path {
-        self.install_path.parent().unwrap_or(fallback)
+    /// Directory the binary is (re)installed into: the one it lives in now, which keeps an
+    /// adopted tool, or one installed with `--to`, in place.
+    pub fn install_dir(&self) -> &Path {
+        // A tracked path names a file, so it has a parent. Only an empty one (a broken
+        // entry) has none; take it as the current directory, as a bare file name would be.
+        self.install_path.parent().unwrap_or(Path::new(""))
     }
 
     /// Which binary of its repo this is, for manifest lookups. `None` when nothing was
@@ -301,15 +302,13 @@ mod tests {
     }
 
     #[test]
-    fn install_dir_uses_parent_then_fallback() {
+    fn a_tool_is_reinstalled_in_the_directory_it_lives_in() {
         let e = entry("bat", None);
-        let fallback = Path::new("/fallback");
-        assert_eq!(e.install_dir(fallback), Path::new("/home/u/.local/bin"));
+        assert_eq!(e.install_dir(), Path::new("/home/u/.local/bin"));
 
-        let mut rootless = entry("bat", None);
-        rootless.install_path = PathBuf::from("bat");
-        // parent of a bare filename is "" — still Some, not the fallback
-        assert_eq!(rootless.install_dir(fallback), Path::new(""));
+        let mut broken = entry("bat", None);
+        broken.install_path = PathBuf::new();
+        assert_eq!(broken.install_dir(), Path::new(""));
     }
 
     #[test]

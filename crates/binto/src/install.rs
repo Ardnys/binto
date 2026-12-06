@@ -36,11 +36,12 @@ pub async fn cmd_install(repo: &str, options: InstallOptions, config: &Config) -
     // dir is stored in the tool's install_path, so future `binto update`s reinstall there too
     // — made absolute, as a relative one would mean wherever binto runs next (and a desktop
     // entry can't launch a relative path at all).
-    let install_dir = match &to {
-        Some(p) => std::path::absolute(config::expand_tilde(p))
-            .with_context(|| format!("failed to resolve {}", p.display()))?,
-        None => config.install_dir.clone(),
-    };
+    let to = to
+        .map(|p| {
+            std::path::absolute(config::expand_tilde(&p))
+                .with_context(|| format!("failed to resolve {}", p.display()))
+        })
+        .transpose()?;
 
     let include_prerelease = include_prerelease || config.include_prereleases;
     let source = match tag.clone() {
@@ -54,7 +55,7 @@ pub async fn cmd_install(repo: &str, options: InstallOptions, config: &Config) -
         repo,
         source,
         tool.clone(),
-        install_dir.clone(),
+        to,
         &config.install_dir,
     )?;
 
@@ -62,7 +63,9 @@ pub async fn cmd_install(repo: &str, options: InstallOptions, config: &Config) -
     let ctx = Ctx::new(config, &reporter, reporter::prompter(assume_yes))?;
     for done in report(run(vec![target], &ctx).await?)? {
         record_in_manifest(repo, &done, tag.as_deref(), &tool)?;
-        warn_if_not_on_path(done.result.installed_path.parent().unwrap_or(&install_dir));
+        if let Some(dir) = done.result.installed_path.parent() {
+            warn_if_not_on_path(dir);
+        }
     }
     Ok(())
 }

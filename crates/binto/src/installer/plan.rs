@@ -85,15 +85,10 @@ impl Target {
 
     /// Replace a tracked tool, in its own directory and under its own name, installed the
     /// way its manifest row asks (`options`).
-    pub fn update(
-        entry: ToolEntry,
-        options: ToolOptions,
-        source: ReleaseSource,
-        default_dir: &Path,
-    ) -> Self {
+    pub fn update(entry: ToolEntry, options: ToolOptions, source: ReleaseSource) -> Self {
         Self {
             repo: entry.repo.clone(),
-            install_dir: entry.install_dir(default_dir).to_path_buf(),
+            install_dir: entry.install_dir().to_path_buf(),
             source,
             options,
             existing: Some(entry),
@@ -108,21 +103,25 @@ impl Target {
     ///
     /// `options` are the command line's. A re-pin adds its flags to what `manifest` records
     /// for the tool.
+    ///
+    /// `to` is the `--to` directory, if one was given; a fresh install without it goes to
+    /// `default_dir`, the configured one.
     pub fn for_install(
         state: &State,
         manifest: &Manifest,
         repo: &str,
         source: ReleaseSource,
         options: ToolOptions,
-        install_dir: PathBuf,
+        to: Option<PathBuf>,
         default_dir: &Path,
     ) -> Result<Self> {
         let repin = matches!(source, ReleaseSource::Tag(_));
         let repin_target = |entry: &ToolEntry, source| {
             let mut recorded = manifest.options(&entry.repo, entry.binary());
             recorded.merge_flags(&options);
-            Self::repin(entry, recorded, source, &install_dir, default_dir)
+            Self::repin(entry, recorded, source, to.as_deref())
         };
+        let install_dir = to.clone().unwrap_or_else(|| default_dir.to_path_buf());
 
         if let Some(name) = options.alias.as_deref() {
             return match state.get(name) {
@@ -170,11 +169,10 @@ impl Target {
         entry: &ToolEntry,
         options: ToolOptions,
         source: ReleaseSource,
-        install_dir: &Path,
-        default_dir: &Path,
+        to: Option<&Path>,
     ) -> Self {
-        let target = Self::update(entry.clone(), options, source, default_dir);
-        if install_dir != default_dir && install_dir != target.install_dir {
+        let target = Self::update(entry.clone(), options, source);
+        if to.is_some_and(|to| to != target.install_dir) {
             print_warning(&format!(
                 "{} stays in {} when re-pinned; --to is ignored.",
                 entry.binary_name,
@@ -540,7 +538,7 @@ mod tests {
             repo,
             source,
             options,
-            bin(),
+            None,
             &bin(),
         )
     }
@@ -615,12 +613,12 @@ mod tests {
             ..ToolOptions::default()
         };
         installed.asset_pattern = "xournalpp-*-x86_64.AppImage".to_string();
-        let target = Target::update(installed.clone(), no_desktop.clone(), latest(), &bin());
+        let target = Target::update(installed.clone(), no_desktop.clone(), latest());
         assert!(!target.only_appimage(), "recorded as a plain executable");
 
         installed.asset_pattern = "xournalpp-*-x86_64".to_string();
         installed.kind = InstalledKind::AppImage;
-        let target = Target::update(installed, no_desktop, latest(), &bin());
+        let target = Target::update(installed, no_desktop, latest());
         let s = spec(
             &target,
             release(
@@ -665,7 +663,7 @@ mod tests {
             "xournalpp/xournalpp",
             ReleaseSource::Tag("v1.3.6".into()),
             flags,
-            bin(),
+            None,
             &bin(),
         )
         .unwrap();
@@ -719,7 +717,7 @@ mod tests {
     #[test]
     fn an_update_keeps_the_tracked_name_and_directory() {
         let e = entry("sharkdp/fd", "fdfind", "fd", "/usr/local/bin/fdfind");
-        let target = Target::update(e, ToolOptions::default(), ReleaseSource::Newer, &bin());
+        let target = Target::update(e, ToolOptions::default(), ReleaseSource::Newer);
         let s = spec(&target, release("v10.2.0", FD));
         assert_eq!(s.install_name, "fdfind");
         assert_eq!(s.find_name, "fd");
