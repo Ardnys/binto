@@ -5,7 +5,8 @@ use anyhow::{Context, Result};
 use crate::config::{self, Config};
 use crate::installer::plan::{ReleaseSource, Target};
 use crate::installer::run::{Ctx, Installed, run};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, ToolSpec};
+use crate::options::ToolOptions;
 use crate::output::print_warning;
 use crate::reporter::{self, DownloadReporter, report};
 use crate::state::{InstalledKind, State};
@@ -13,14 +14,11 @@ use crate::state::{InstalledKind, State};
 /// `binto install`'s flags.
 pub struct InstallOptions {
     pub tag: Option<String>,
-    pub alias: Option<String>,
+    /// How the tool is installed: recorded in the manifest.
+    pub tool: ToolOptions,
     pub to: Option<PathBuf>,
     pub include_prerelease: bool,
     pub assume_yes: bool,
-    /// Pick the release's AppImage over an archive.
-    pub appimage: bool,
-    /// Keep an AppImage out of the application menu.
-    pub no_desktop: bool,
 }
 
 /// `binto install <owner/repo> [-t <tag>]`. Pins to `tag` when given (and records the pin in
@@ -29,12 +27,10 @@ pub struct InstallOptions {
 pub async fn cmd_install(repo: &str, options: InstallOptions, config: &Config) -> Result<()> {
     let InstallOptions {
         tag,
-        alias,
+        tool,
         to,
         include_prerelease,
         assume_yes,
-        appimage,
-        no_desktop,
     } = options;
     // A `--to` override (with `~` expanded) wins over the configured install_dir. The chosen
     // dir is stored in the tool's install_path, so future `binto update`s reinstall there too
@@ -54,31 +50,32 @@ pub async fn cmd_install(repo: &str, options: InstallOptions, config: &Config) -
     };
     let target = Target::for_install(
         &State::load()?,
+        &Manifest::load()?,
         repo,
         source,
-        alias.clone(),
+        tool.clone(),
         install_dir.clone(),
         &config.install_dir,
-    )?
-    .with_appimage_flags(appimage, no_desktop);
+    )?;
 
     let reporter = DownloadReporter::default();
     let ctx = Ctx::new(config, &reporter, reporter::prompter(assume_yes))?;
     for done in report(run(vec![target], &ctx).await?)? {
-        record_in_manifest(repo, &done, tag.as_deref(), alias.as_deref())?;
+        record_in_manifest(repo, &done, tag.as_deref(), &tool)?;
         warn_if_not_on_path(done.result.installed_path.parent().unwrap_or(&install_dir));
     }
     Ok(())
 }
 
 /// Keep the declarative manifest in sync, so `binto sync` can replay this elsewhere. A fresh
-/// install records the tag (`None` clears a pin) and alias; a re-pin moves only the tag and
-/// keeps the alias the row already has. Format-preserving: comments elsewhere are kept.
+/// install writes its row whole: the tag (`None` clears a pin) and the options it was given.
+/// A re-pin moves the tag, adds the flags it was given, and keeps the rest of the row.
+/// Format-preserving: comments elsewhere are kept.
 fn record_in_manifest(
     repo: &str,
     done: &Installed,
     tag: Option<&str>,
-    alias: Option<&str>,
+    tool: &ToolOptions,
 ) -> Result<()> {
     // An AppImage is recorded as one, so `sync` elsewhere doesn't pick an archive that
     // happens to outrank it. A re-pin may have switched it either way (`--appimage`).
@@ -87,9 +84,20 @@ fn record_in_manifest(
         // By the stem it was tracked under, which names its manifest row even if this
         // release spells its asset differently; on a plain one-binary row the manifest maps
         // it back to the row itself.
-        Manifest::set_tag_and_save(repo, previous.binary(), tag, Some(appimage))
+        Manifest::edit_and_save(repo, previous.binary(), |spec| {
+            spec.tag = tag.map(str::to_string);
+            spec.options.merge_flags(tool);
+            spec.options.appimage = appimage;
+        })
     } else {
-        Manifest::record_and_save(repo, done.result.variant.as_deref(), tag, alias, appimage)
+        let spec = ToolSpec {
+            tag: tag.map(str::to_string),
+            options: ToolOptions {
+                appimage,
+                ..tool.clone()
+            },
+        };
+        Manifest::record_and_save(repo, done.result.variant.as_deref(), &spec)
     }
 }
 

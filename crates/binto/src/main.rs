@@ -11,6 +11,7 @@ mod lock;
 mod logging;
 mod manifest;
 mod matcher;
+mod options;
 mod output;
 mod picker;
 mod reporter;
@@ -133,22 +134,18 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Install {
             repo,
             tag,
-            alias,
+            tool,
             to,
             prerelease,
             yes,
-            appimage,
-            no_desktop,
         } => {
             let repo = parse_repo(&repo)?;
             let options = install::InstallOptions {
                 tag,
-                alias,
+                tool: tool.into(),
                 to,
                 include_prerelease: prerelease,
                 assume_yes: yes,
-                appimage,
-                no_desktop,
             };
             install::cmd_install(&repo, options, &config).await?;
         }

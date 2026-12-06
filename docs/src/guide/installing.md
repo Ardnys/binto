@@ -65,8 +65,10 @@ the manifest.
 normally win. It's an error if the release has no AppImage for your platform. Updates then stay
 on the AppImage. See [AppImages](#appimages).
 
-**`--no-desktop`** skips the application-menu entry for an AppImage. binto remembers the choice,
-so updates skip it too. To get the entry back, remove the tool and install it again.
+**`--no-desktop`** skips the application-menu entry for an AppImage. binto records the choice in
+the [manifest](manifest.md) as `no_desktop = true`, so updates, and `binto sync` on another
+machine, skip it too. To get the entry back, delete `no_desktop` from the tool's manifest entry:
+the next update adds it.
 
 **`-y, --yes`** never asks: binto takes the latest release (unless `-t` is given), the best
 asset, and installs over an unmanaged binary of the same name.

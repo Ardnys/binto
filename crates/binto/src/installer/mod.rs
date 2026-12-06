@@ -109,11 +109,9 @@ pub struct InstallSpec {
     etag: Option<String>,
     /// The tracked entry this replaces, for an update.
     replaces: Option<ToolEntry>,
-    /// Add an AppImage to the application menu.
+    /// Add an AppImage to the application menu: the config allows it and the tool's
+    /// options don't opt out.
     desktop: bool,
-    /// The user asked for `--no-desktop`, which outlives this install. Unlike `desktop`,
-    /// not set by the config switch.
-    no_desktop: bool,
 }
 
 impl InstallSpec {
@@ -292,7 +290,6 @@ impl InstallSpec {
             last_checked: Some(Utc::now()),
             published_at: Some(self.release.published_at),
             extra_files,
-            no_desktop: self.no_desktop,
         }
     }
 

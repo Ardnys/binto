@@ -76,7 +76,6 @@ pub async fn cmd_adopt(path: String, repo: String, config: &Config) -> Result<()
         last_checked: Some(Utc::now()),
         published_at: None,
         extra_files,
-        no_desktop: false,
     };
 
     let is_appimage = entry.kind == InstalledKind::AppImage;
@@ -85,7 +84,10 @@ pub async fn cmd_adopt(path: String, repo: String, config: &Config) -> Result<()
     // Record the adopted tool in the portable manifest (unpinned) so `binto sync` on another
     // machine reinstalls it from its GitHub releases.
     // An AppImage is marked as one, so that machine installs the AppImage too.
-    Manifest::set_tag_and_save(&repo, None, None, Some(is_appimage))?;
+    Manifest::edit_and_save(&repo, None, |spec| {
+        spec.tag = None;
+        spec.options.appimage = is_appimage;
+    })?;
 
     print_success(&format!(
         "Adopted {binary_name} ({repo}). Run `binto update {binary_name}` to detect the current version."

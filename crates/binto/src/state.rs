@@ -47,13 +47,6 @@ pub struct ToolEntry {
     /// icon. Removed with the tool, and replaced on update.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_files: Vec<PathBuf>,
-    /// Installed with `--no-desktop`: keep it out of the application menu on every update.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub no_desktop: bool,
-}
-
-fn is_false(b: &bool) -> bool {
-    !b
 }
 
 /// What an installed tool's file is.
@@ -281,7 +274,6 @@ mod tests {
             last_checked: None,
             published_at: published,
             extra_files: Vec::new(),
-            no_desktop: false,
         }
     }
 
@@ -362,24 +354,19 @@ asset_pattern = "bat-*-x86_64-unknown-linux-gnu.tar.gz"
         let bat = state.get("bat").unwrap();
         assert_eq!(bat.binary_name, "bat");
         assert_eq!(bat.stem, "");
-        assert!(bat.extra_files.is_empty() && !bat.no_desktop);
+        assert!(bat.extra_files.is_empty());
     }
 
     /// A tool with nothing besides its binary writes no `extra_files = []` noise.
     #[test]
     fn empty_desktop_fields_stay_out_of_the_file() {
         let raw = toml::to_string(&entry("bat", None)).unwrap();
-        assert!(
-            !raw.contains("extra_files") && !raw.contains("no_desktop"),
-            "{raw}"
-        );
+        assert!(!raw.contains("extra_files"), "{raw}");
 
         let mut appimage = entry("app", None);
         appimage.extra_files = vec![PathBuf::from("/data/applications/binto-app.desktop")];
-        appimage.no_desktop = true;
         let back: ToolEntry = toml::from_str(&toml::to_string(&appimage).unwrap()).unwrap();
         assert_eq!(back.extra_files, appimage.extra_files);
-        assert!(back.no_desktop);
     }
 
     fn tool_toml(name: &str, path: &Path, kind: Option<&str>) -> String {

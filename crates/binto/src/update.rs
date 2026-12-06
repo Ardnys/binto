@@ -49,7 +49,7 @@ async fn update_all(state: State, config: &Config) -> Result<()> {
                 installed: entry.installed_tag.clone(),
                 pin,
             }),
-            None => targets.push(newer(entry.clone(), config)),
+            None => targets.push(newer(entry.clone(), &manifest, config)),
         }
     }
 
@@ -67,7 +67,8 @@ async fn update_all(state: State, config: &Config) -> Result<()> {
 /// version because latest was broken; it's fixed now, take me back to latest."
 async fn update_one(entry: ToolEntry, force: bool, config: &Config) -> Result<()> {
     let name = entry.binary_name.clone();
-    let pin = Manifest::load()?.is_pinned(&entry.repo, entry.binary());
+    let manifest = Manifest::load()?;
+    let pin = manifest.is_pinned(&entry.repo, entry.binary());
     if let Some(tag) = &pin
         && !force
     {
@@ -82,18 +83,20 @@ async fn update_one(entry: ToolEntry, force: bool, config: &Config) -> Result<()
     print_info(&format!("Checking {name} ({})...", entry.repo));
     let reporter = DownloadReporter::default();
     let ctx = Ctx::new(config, &reporter, &TermPrompter)?;
-    let installed = report(run(vec![newer(entry, config)], &ctx).await?)?;
+    let installed = report(run(vec![newer(entry, &manifest, config)], &ctx).await?)?;
 
     if let (Some(tag), Some(previous)) = (pin, installed.first().and_then(|d| d.replaced.as_ref()))
     {
-        Manifest::set_tag_and_save(&previous.repo, previous.binary(), None, None)?;
+        Manifest::edit_and_save(&previous.repo, previous.binary(), |spec| spec.tag = None)?;
         print_info(&format!("Cleared pin on {name} (was {tag})."));
     }
     Ok(())
 }
 
-fn newer(entry: ToolEntry, config: &Config) -> Target {
-    Target::update(entry, ReleaseSource::Newer, &config.install_dir)
+/// An update of `entry` to its newest release, installed the way its manifest row asks.
+fn newer(entry: ToolEntry, manifest: &Manifest, config: &Config) -> Target {
+    let options = manifest.options(&entry.repo, entry.binary());
+    Target::update(entry, options, ReleaseSource::Newer, &config.install_dir)
 }
 
 #[derive(serde::Serialize)]
@@ -126,7 +129,7 @@ pub async fn cmd_check(json: bool, config: &Config) -> Result<()> {
                 entry.repo, entry.installed_tag
             ));
         } else {
-            targets.push(newer(entry.clone(), config));
+            targets.push(newer(entry.clone(), &manifest, config));
         }
     }
 

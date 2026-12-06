@@ -15,7 +15,9 @@ use crate::github::api::{ApiResponse, ConditionalResult};
 use crate::github::types::Release;
 use crate::installer::reporter::Prompter;
 use crate::installer::{InstallSpec, default_binary_name};
+use crate::manifest::Manifest;
 use crate::matcher::facts::{AssetName, detect_arch};
+use crate::options::ToolOptions;
 use crate::output::{print_info, print_warning};
 use crate::picker;
 use crate::state::{InstalledKind, State, ToolEntry};
@@ -40,17 +42,14 @@ pub struct Target {
     /// The tracked tool this replaces. `Some` makes this an update: the asset is picked like
     /// the last one, and the name and directory are kept.
     existing: Option<ToolEntry>,
-    /// The `--alias` of a fresh install.
-    alias: Option<String>,
+    /// How the user wants it installed. The alias only names a fresh install; an update
+    /// keeps the tracked name.
+    options: ToolOptions,
     install_dir: PathBuf,
     /// Stems of the repo's binaries already tracked, which a fresh install must not pick.
     skip_stems: Vec<String>,
     /// Ask before taking over a binary of the same name found on `$PATH`.
     confirm_unmanaged: bool,
-    /// Pick among the release's AppImages only: `--appimage`, or an update of one.
-    only_appimage: bool,
-    /// Keep it out of the application menu: `--no-desktop`, remembered across updates.
-    no_desktop: bool,
 }
 
 /// What [`resolve`] found.
@@ -70,67 +69,71 @@ impl Target {
     pub fn fresh(
         repo: impl Into<String>,
         source: ReleaseSource,
-        alias: Option<String>,
+        options: ToolOptions,
         install_dir: PathBuf,
     ) -> Self {
         Self {
             repo: repo.into(),
             source,
             existing: None,
-            alias,
+            options,
             install_dir,
             skip_stems: Vec::new(),
             confirm_unmanaged: false,
-            only_appimage: false,
-            no_desktop: false,
         }
     }
 
-    /// Replace a tracked tool, in its own directory and under its own name.
-    /// An AppImage stays an AppImage, even once the release ships an archive that would
-    /// outrank it — its desktop entry depends on it.
-    pub fn update(entry: ToolEntry, source: ReleaseSource, default_dir: &Path) -> Self {
+    /// Replace a tracked tool, in its own directory and under its own name, installed the
+    /// way its manifest row asks (`options`).
+    pub fn update(
+        entry: ToolEntry,
+        options: ToolOptions,
+        source: ReleaseSource,
+        default_dir: &Path,
+    ) -> Self {
         Self {
             repo: entry.repo.clone(),
             install_dir: entry.install_dir(default_dir).to_path_buf(),
             source,
-            only_appimage: entry.kind == InstalledKind::AppImage,
-            no_desktop: entry.no_desktop,
+            options,
             existing: Some(entry),
-            alias: None,
             skip_stems: Vec::new(),
             confirm_unmanaged: false,
         }
-    }
-
-    /// Apply `binto install`'s AppImage flags. Each only adds to what an update of a tracked
-    /// tool already carries.
-    pub fn with_appimage_flags(mut self, only_appimage: bool, no_desktop: bool) -> Self {
-        self.only_appimage |= only_appimage;
-        self.no_desktop |= no_desktop;
-        self
     }
 
     /// The target for `binto install <repo>`, checked against what's already tracked before
     /// any request is made. A tracked tool given `-t` becomes an update to that tag (a
     /// re-pin); without one, installing it again is an error — that is `binto update`'s job.
+    ///
+    /// `options` are the command line's. A re-pin adds its flags to what `manifest` records
+    /// for the tool.
     pub fn for_install(
         state: &State,
+        manifest: &Manifest,
         repo: &str,
         source: ReleaseSource,
-        alias: Option<String>,
+        options: ToolOptions,
         install_dir: PathBuf,
         default_dir: &Path,
     ) -> Result<Self> {
         let repin = matches!(source, ReleaseSource::Tag(_));
+        let repin_target = |entry: &ToolEntry, source| {
+            let mut recorded = manifest.options(&entry.repo, entry.binary());
+            recorded.merge_flags(&options);
+            Self::repin(entry, recorded, source, &install_dir, default_dir)
+        };
 
-        if let Some(name) = alias.as_deref() {
+        if let Some(name) = options.alias.as_deref() {
             return match state.get(name) {
-                None => Ok(Self::fresh(repo, source, alias, install_dir).confirming_unmanaged()),
+                None => Ok(
+                    Self::fresh(repo, source, options.clone(), install_dir.clone())
+                        .confirming_unmanaged(),
+                ),
                 Some(e) if e.repo != repo => {
                     bail!("'{name}' is already taken by {} in binto", e.repo)
                 }
-                Some(e) if repin => Ok(Self::repin(e, source, &install_dir, default_dir)),
+                Some(e) if repin => Ok(repin_target(e, source)),
                 Some(e) => Err(already_managed(e)),
             };
         }
@@ -143,11 +146,12 @@ impl Target {
         // A repo shipping one binary can only mean that one again. One shipping several may
         // mean another of its binaries, so it goes on to the picker without the tracked ones.
         let only_binaries = tracked.iter().all(|e| is_only_binary(e));
+        let fresh = |source| {
+            Self::fresh(repo, source, options.clone(), install_dir.clone()).confirming_unmanaged()
+        };
         match tracked.as_slice() {
-            [] => Ok(Self::fresh(repo, source, None, install_dir).confirming_unmanaged()),
-            [one] if repin && only_binaries => {
-                Ok(Self::repin(one, source, &install_dir, default_dir))
-            }
+            [] => Ok(fresh(source)),
+            [one] if repin && only_binaries => Ok(repin_target(one, source)),
             [..] if only_binaries && repin => bail!(
                 "{repo} is tracked several times ({}); pass `--alias <name>` to say which to re-pin",
                 names(&tracked)
@@ -155,7 +159,7 @@ impl Target {
             [..] if only_binaries => Err(already_managed(tracked[0])),
             [..] => Ok(Self {
                 skip_stems: tracked.iter().map(|e| e.stem.clone()).collect(),
-                ..Self::fresh(repo, source, None, install_dir).confirming_unmanaged()
+                ..fresh(source)
             }),
         }
     }
@@ -164,11 +168,12 @@ impl Target {
     /// pointing elsewhere is ignored — say so rather than leave the user guessing.
     fn repin(
         entry: &ToolEntry,
+        options: ToolOptions,
         source: ReleaseSource,
         install_dir: &Path,
         default_dir: &Path,
     ) -> Self {
-        let target = Self::update(entry.clone(), source, default_dir);
+        let target = Self::update(entry.clone(), options, source, default_dir);
         if install_dir != default_dir && install_dir != target.install_dir {
             print_warning(&format!(
                 "{} stays in {} when re-pinned; --to is ignored.",
@@ -186,7 +191,7 @@ impl Target {
 
     /// The name to show for this tool before its asset (and so maybe its name) is known.
     pub fn label(&self) -> &str {
-        match (&self.existing, &self.alias) {
+        match (&self.existing, &self.options.alias) {
             (Some(e), _) => &e.binary_name,
             (None, Some(alias)) => alias,
             (None, None) => &self.repo,
@@ -210,15 +215,27 @@ impl Target {
     /// The release's assets this target may pick from: all of them, less the binaries the
     /// repo already has tracked, and only its AppImages when asked.
     fn candidates<'r>(&self, release: &'r Release) -> Cow<'r, Release> {
-        if self.skip_stems.is_empty() && !self.only_appimage {
+        let only_appimage = self.only_appimage();
+        if self.skip_stems.is_empty() && !only_appimage {
             return Cow::Borrowed(release);
         }
         let mut release = release.clone();
         release.assets.retain(|a| {
             let stem = AssetName::new(&a.name).stem(Some(&release.tag_name));
-            !self.skip_stems.contains(&stem) && (!self.only_appimage || is_appimage(&a.name))
+            !self.skip_stems.contains(&stem) && (!only_appimage || is_appimage(&a.name))
         });
         Cow::Owned(release)
+    }
+
+    /// Pick among the release's AppImages only: asked for, or an update of one. An
+    /// AppImage stays an AppImage even once the release ships an archive that would
+    /// outrank it — its desktop entry depends on it.
+    fn only_appimage(&self) -> bool {
+        self.options.appimage
+            || self
+                .existing
+                .as_ref()
+                .is_some_and(|e| e.kind == InstalledKind::AppImage)
     }
 }
 
@@ -371,7 +388,7 @@ pub fn spec_for(
         .to_string();
     let install_name = existing
         .map(|e| e.binary_name.as_str())
-        .or(target.alias.as_deref())
+        .or(target.options.alias.as_deref())
         .or(selected.variant.as_deref())
         .unwrap_or(default)
         .to_string();
@@ -386,8 +403,7 @@ pub fn spec_for(
         variant: selected.variant,
         etag,
         replaces: existing.cloned(),
-        desktop: prefer.desktop_integration && !target.no_desktop,
-        no_desktop: target.no_desktop,
+        desktop: target.options.wants_desktop(prefer.desktop_integration),
     })
 }
 
@@ -414,7 +430,7 @@ fn explain_no_asset(target: &Target, err: anyhow::Error) -> anyhow::Error {
         err.downcast_ref::<BintoError>(),
         Some(BintoError::NoCompatibleAssets { .. })
     );
-    if nothing_left && target.only_appimage && target.skip_stems.is_empty() {
+    if nothing_left && target.only_appimage() && target.skip_stems.is_empty() {
         return anyhow::anyhow!(
             "{} ships no AppImage for this platform in this release",
             target.repo
@@ -476,7 +492,6 @@ mod tests {
             last_checked: None,
             published_at: None,
             extra_files: Vec::new(),
-            no_desktop: false,
         }
     }
 
@@ -496,6 +511,38 @@ mod tests {
 
     fn bin() -> PathBuf {
         PathBuf::from("/home/u/.local/bin")
+    }
+
+    fn alias(name: &str) -> ToolOptions {
+        ToolOptions {
+            alias: Some(name.to_string()),
+            ..ToolOptions::default()
+        }
+    }
+
+    fn appimage() -> ToolOptions {
+        ToolOptions {
+            appimage: true,
+            ..ToolOptions::default()
+        }
+    }
+
+    /// `binto install` with nothing in the manifest.
+    fn install(
+        st: &State,
+        repo: &str,
+        source: ReleaseSource,
+        options: ToolOptions,
+    ) -> Result<Target> {
+        Target::for_install(
+            st,
+            &Manifest::default(),
+            repo,
+            source,
+            options,
+            bin(),
+            &bin(),
+        )
     }
 
     const FD: &[&str] = &[
@@ -525,24 +572,27 @@ mod tests {
 
     #[test]
     fn an_archive_still_beats_an_appimage_by_default() {
-        let target = Target::fresh("xournalpp/xournalpp", latest(), None, bin());
+        let target = Target::fresh(
+            "xournalpp/xournalpp",
+            latest(),
+            ToolOptions::default(),
+            bin(),
+        );
         let s = spec(&target, release("v1.3.5", XOURNALPP));
         assert_eq!(s.asset.name, "xournalpp-1.3.5-x86_64-linux.tar.gz");
     }
 
     #[test]
     fn appimage_flag_picks_the_appimage_and_integrates_it() {
-        let target = Target::fresh("xournalpp/xournalpp", latest(), None, bin())
-            .with_appimage_flags(true, false);
+        let target = Target::fresh("xournalpp/xournalpp", latest(), appimage(), bin());
         let s = spec(&target, release("v1.3.5", XOURNALPP));
         assert_eq!(s.asset.name, "xournalpp-1.3.5-x86_64.AppImage");
-        assert!(s.desktop && !s.no_desktop);
+        assert!(s.desktop);
     }
 
     #[test]
     fn appimage_flag_on_a_release_without_one_says_so() {
-        let target =
-            Target::fresh("sharkdp/fd", latest(), None, bin()).with_appimage_flags(true, false);
+        let target = Target::fresh("sharkdp/fd", latest(), appimage(), bin());
         let err = spec_for(&target, release("v10.2.0", FD), None, &PREFS, &AssumeYes)
             .err()
             .unwrap();
@@ -560,14 +610,17 @@ mod tests {
             "xournalpp",
             "/b/xournalpp",
         );
+        let no_desktop = ToolOptions {
+            no_desktop: true,
+            ..ToolOptions::default()
+        };
         installed.asset_pattern = "xournalpp-*-x86_64.AppImage".to_string();
-        installed.no_desktop = true;
-        let target = Target::update(installed.clone(), latest(), &bin());
-        assert!(!target.only_appimage, "recorded as a plain executable");
+        let target = Target::update(installed.clone(), no_desktop.clone(), latest(), &bin());
+        assert!(!target.only_appimage(), "recorded as a plain executable");
 
         installed.asset_pattern = "xournalpp-*-x86_64".to_string();
         installed.kind = InstalledKind::AppImage;
-        let target = Target::update(installed, latest(), &bin());
+        let target = Target::update(installed, no_desktop, latest(), &bin());
         let s = spec(
             &target,
             release(
@@ -579,13 +632,57 @@ mod tests {
             ),
         );
         assert_eq!(s.asset.name, "xournalpp-1.4.0-x86_64.AppImage");
-        assert!(!s.desktop && s.no_desktop);
+        assert!(!s.desktop);
+    }
+
+    /// A re-pin installs the tool the way its manifest row says, plus whatever the command
+    /// line turns on. `--alias` only says which tool; it doesn't rename it.
+    #[test]
+    fn a_re_pin_keeps_the_recorded_options_and_adds_the_flags() {
+        let mut installed = entry(
+            "xournalpp/xournalpp",
+            "xournalpp",
+            "xournalpp",
+            "/b/xournalpp",
+        );
+        installed.kind = InstalledKind::AppImage;
+        let st = state(&[installed]);
+        let manifest: Manifest = toml::from_str(
+            r#"[tools]
+"xournalpp/xournalpp" = { tag = "v1.3.5", appimage = true }
+"#,
+        )
+        .unwrap();
+        let flags = ToolOptions {
+            alias: Some("xournalpp".into()),
+            no_desktop: true,
+            ..ToolOptions::default()
+        };
+
+        let target = Target::for_install(
+            &st,
+            &manifest,
+            "xournalpp/xournalpp",
+            ReleaseSource::Tag("v1.3.6".into()),
+            flags,
+            bin(),
+            &bin(),
+        )
+        .unwrap();
+        assert!(target.existing().is_some());
+        assert_eq!(
+            target.options,
+            ToolOptions {
+                alias: None,
+                appimage: true,
+                no_desktop: true,
+            }
+        );
     }
 
     #[test]
-    fn desktop_integration_off_in_config_is_not_remembered_as_no_desktop() {
-        let target = Target::fresh("xournalpp/xournalpp", latest(), None, bin())
-            .with_appimage_flags(true, false);
+    fn desktop_integration_off_in_config_keeps_appimages_out_of_the_menu() {
+        let target = Target::fresh("xournalpp/xournalpp", latest(), appimage(), bin());
         let prefs = Preferences {
             desktop_integration: false,
             ..PREFS
@@ -598,12 +695,12 @@ mod tests {
             &AssumeYes,
         )
         .unwrap();
-        assert!(!s.desktop && !s.no_desktop);
+        assert!(!s.desktop);
     }
 
     #[test]
     fn a_fresh_install_is_named_after_the_repo() {
-        let target = Target::fresh("sharkdp/fd", latest(), None, bin());
+        let target = Target::fresh("sharkdp/fd", latest(), ToolOptions::default(), bin());
         let s = spec(&target, release("v10.2.0", FD));
         assert_eq!(s.install_name, "fd");
         assert_eq!(s.find_name, "fd");
@@ -613,7 +710,7 @@ mod tests {
 
     #[test]
     fn an_alias_names_the_install_but_not_the_archive_lookup() {
-        let target = Target::fresh("sharkdp/fd", latest(), Some("fdfind".into()), bin());
+        let target = Target::fresh("sharkdp/fd", latest(), alias("fdfind"), bin());
         let s = spec(&target, release("v10.2.0", FD));
         assert_eq!(s.install_name, "fdfind");
         assert_eq!(s.find_name, "fd");
@@ -622,7 +719,7 @@ mod tests {
     #[test]
     fn an_update_keeps_the_tracked_name_and_directory() {
         let e = entry("sharkdp/fd", "fdfind", "fd", "/usr/local/bin/fdfind");
-        let target = Target::update(e, ReleaseSource::Newer, &bin());
+        let target = Target::update(e, ToolOptions::default(), ReleaseSource::Newer, &bin());
         let s = spec(&target, release("v10.2.0", FD));
         assert_eq!(s.install_name, "fdfind");
         assert_eq!(s.find_name, "fd");
@@ -633,7 +730,7 @@ mod tests {
     #[test]
     fn a_second_install_of_a_one_binary_repo_fails_before_any_request() {
         let st = state(&[entry("sharkdp/fd", "fd", "fd", "/b/fd")]);
-        let err = Target::for_install(&st, "sharkdp/fd", latest(), None, bin(), &bin())
+        let err = install(&st, "sharkdp/fd", latest(), ToolOptions::default())
             .err()
             .unwrap();
         assert!(err.to_string().contains("already managed"), "{err}");
@@ -643,7 +740,7 @@ mod tests {
     fn a_tag_on_a_tracked_tool_re_pins_it_in_place() {
         let st = state(&[entry("sharkdp/fd", "fd", "fd", "/opt/bin/fd")]);
         let tag = ReleaseSource::Tag("v9.0.0".into());
-        let target = Target::for_install(&st, "sharkdp/fd", tag, None, bin(), &bin()).unwrap();
+        let target = install(&st, "sharkdp/fd", tag, ToolOptions::default()).unwrap();
         assert_eq!(target.existing().unwrap().binary_name, "fd");
         assert_eq!(target.install_dir, PathBuf::from("/opt/bin"));
         assert!(!target.confirm_unmanaged());
@@ -652,7 +749,7 @@ mod tests {
     #[test]
     fn an_aliased_one_binary_repo_still_fails_before_any_request() {
         let st = state(&[entry("sharkdp/fd", "fdfind", "fd", "/b/fdfind")]);
-        let err = Target::for_install(&st, "sharkdp/fd", latest(), None, bin(), &bin())
+        let err = install(&st, "sharkdp/fd", latest(), ToolOptions::default())
             .err()
             .unwrap();
         assert!(err.to_string().contains("already managed"), "{err}");
@@ -669,8 +766,7 @@ mod tests {
             "/b/x",
         )]);
         let tag = ReleaseSource::Tag("v1.2.0".into());
-        let target =
-            Target::for_install(&st, "ozwaldorf/lutgen", tag, None, bin(), &bin()).unwrap();
+        let target = install(&st, "ozwaldorf/lutgen", tag, ToolOptions::default()).unwrap();
         assert!(target.existing().is_none());
         let s = spec(&target, release("v1.2.0", LUTGEN));
         assert_eq!(s.asset.name, LUTGEN[1]);
@@ -679,7 +775,7 @@ mod tests {
     #[test]
     fn an_alias_taken_by_another_repo_is_refused() {
         let st = state(&[entry("sharkdp/fd", "fd", "fd", "/b/fd")]);
-        let err = Target::for_install(&st, "other/fd", latest(), Some("fd".into()), bin(), &bin())
+        let err = install(&st, "other/fd", latest(), alias("fd"))
             .err()
             .unwrap();
         assert!(err.to_string().contains("already taken"), "{err}");
@@ -693,8 +789,7 @@ mod tests {
             "lutgen-cli",
             "/b/x",
         )]);
-        let target =
-            Target::for_install(&st, "ozwaldorf/lutgen", latest(), None, bin(), &bin()).unwrap();
+        let target = install(&st, "ozwaldorf/lutgen", latest(), ToolOptions::default()).unwrap();
         let s = spec(&target, release("v1.2.0", LUTGEN));
         assert_eq!(s.asset.name, LUTGEN[1]);
     }
@@ -705,8 +800,7 @@ mod tests {
             entry("ozwaldorf/lutgen", "lutgen-cli", "lutgen-cli", "/b/x"),
             entry("ozwaldorf/lutgen", "lutgen-studio", "lutgen-studio", "/b/y"),
         ]);
-        let target =
-            Target::for_install(&st, "ozwaldorf/lutgen", latest(), None, bin(), &bin()).unwrap();
+        let target = install(&st, "ozwaldorf/lutgen", latest(), ToolOptions::default()).unwrap();
         let err = spec_for(&target, release("v1.2.0", LUTGEN), None, &PREFS, &AssumeYes)
             .err()
             .unwrap();

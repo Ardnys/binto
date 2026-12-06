@@ -9,8 +9,8 @@ commented-out entries survive.
 
 ## Format
 
-Each repository is a key under `[tools]`. Its value is either a tag, or a table with `tag`,
-`alias` and/or `appimage`. The tag `"latest"` tracks the newest release; any other tag pins the
+Each repository is a key under `[tools]`. Its value is either a tag, or a table with any of
+`tag`, `alias`, `appimage` and `no_desktop`. The tag `"latest"` tracks the newest release; any other tag pins the
 tool to that release.
 
 ```toml
@@ -30,8 +30,10 @@ lutgen-studio = { tag = "lutgen-studio-v0.3.0", alias = "lutgen-gui" }
 ```
 
 `appimage = true` marks a tool installed as an [AppImage](installing.md#appimages), so
-`binto sync` on another machine picks the AppImage again. It can be combined with `tag` and
-`alias`, and works per binary under `binaries` too.
+`binto sync` on another machine picks the AppImage again. `no_desktop = true` keeps that
+AppImage out of the application menu, the way `binto install --no-desktop` does; binto writes it
+when you pass that flag. Both can be combined with `tag` and `alias`, and work per binary under
+`binaries` too.
 
 ### Repositories with several binaries
 

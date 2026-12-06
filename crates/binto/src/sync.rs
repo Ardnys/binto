@@ -56,7 +56,7 @@ pub async fn cmd_sync(config: &Config, prune: bool, yes: bool) -> Result<()> {
 }
 
 /// A manifest row binto hasn't installed: its pin if it has one, else the latest release,
-/// under its alias.
+/// installed the way the row asks.
 fn target(row: ManifestEntry, config: &Config) -> Target {
     let source = match row.tag {
         Some(tag) => ReleaseSource::Tag(tag),
@@ -64,8 +64,7 @@ fn target(row: ManifestEntry, config: &Config) -> Target {
             include_prerelease: config.include_prereleases,
         },
     };
-    Target::fresh(row.repo, source, row.alias, config.install_dir.clone())
-        .with_appimage_flags(row.appimage, false)
+    Target::fresh(row.repo, source, row.options, config.install_dir.clone())
 }
 
 /// Remove managed tools whose repo is no longer in the manifest (the manifest is the source
