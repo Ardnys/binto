@@ -7,6 +7,7 @@ use crate::appimage;
 use crate::config::Config;
 use crate::installer::checksum::sha256_file;
 use crate::installer::extract::is_executable;
+use crate::installer::extras::{self, Extras};
 use crate::manifest::Manifest;
 use crate::output::{print_success, print_warning};
 use crate::state::{InstalledKind, State, ToolEntry};
@@ -46,36 +47,33 @@ pub async fn cmd_adopt(path: String, repo: String, config: &Config) -> Result<()
     let sha256 = sha256_file(&bin_path).ok();
     let install_path = bin_path.canonicalize().unwrap_or(bin_path.clone());
 
-    // An AppImage someone downloaded by hand is exactly the one missing from the menu.
-    let kind = appimage::kind(&install_path);
-    if kind.is_some() {
-        appimage::fuse_hint();
-    }
-    let extra_files = match kind {
-        Some(appimage::Kind::Type2) if config.desktop_integration => {
-            match appimage::integrate(&install_path, &binary_name, &repo, UNKNOWN_TAG) {
-                appimage::Integration::Added(files) => files,
-                appimage::Integration::Declined | appimage::Integration::Failed => Vec::new(),
-            }
-        }
-        _ => Vec::new(),
+    // An AppImage someone downloaded by hand is exactly the one missing from the menu. The
+    // tool may already have a manifest row (adopted on another machine, say) whose options
+    // count here as they would for an install.
+    let options = Manifest::load()?.options(&repo, None);
+    let appimage = appimage::kind(&install_path);
+    let ctx = extras::Context {
+        installed: &install_path,
+        appimage,
+        install_name: &binary_name,
+        repo: &repo,
+        tag: UNKNOWN_TAG,
+        desktop: options.wants_desktop(config.desktop_integration),
     };
+    let extras = extras::apply(&ctx, &Extras::new());
 
+    // No asset was involved, so there is no stem, asset pattern or release date to record;
+    // the first update fills them in.
     let entry = ToolEntry {
         repo: repo.clone(),
         installed_tag: UNKNOWN_TAG.to_string(),
         install_path,
         binary_name: binary_name.clone(),
-        // No asset was involved, so there is no name to read a stem off. Like
-        // `asset_pattern`, the first update fills it in.
-        stem: String::new(),
-        asset_pattern: String::new(),
-        kind: InstalledKind::from(kind),
+        kind: InstalledKind::from(appimage),
         installed_sha256: sha256,
-        etag: None,
         last_checked: Some(Utc::now()),
-        published_at: None,
-        extra_files,
+        extras,
+        ..ToolEntry::default()
     };
 
     let is_appimage = entry.kind == InstalledKind::AppImage;

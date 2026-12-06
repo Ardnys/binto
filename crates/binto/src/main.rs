@@ -38,6 +38,7 @@ use config::Config;
 use config::Libc;
 use error::{BintoError, is_interrupted};
 use installer::checksum::find_checksum_asset;
+use installer::extras;
 use output::{print_error, print_info, print_status, print_success, print_warning};
 use state::{State, ToolEntry};
 
@@ -424,7 +425,7 @@ pub fn remove_tool(state: &mut State, name: &str) -> Result<ToolEntry> {
         ));
     }
     // The desktop entry and icon go with it, or the menu keeps a launcher for nothing.
-    appimage::remove_files(&entry.extra_files);
+    extras::remove(&entry.extras);
 
     state.remove(name);
     Ok(entry)

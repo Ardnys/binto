@@ -20,6 +20,7 @@ use anyhow::{Context, Result};
 
 pub use image::{Kind, kind};
 
+use crate::installer::extras::Outcome;
 use crate::output::{print_info, print_warning};
 
 /// Where integration writes.
@@ -39,26 +40,14 @@ impl Dirs {
     }
 }
 
-/// How adding an AppImage to the menu went.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Integration {
-    /// In the menu; these files were written.
-    Added(Vec<PathBuf>),
-    /// Deliberately left out: the system or the app opted out.
-    Declined,
-    /// Something went wrong, and was reported. Whatever an earlier install wrote is still
-    /// the best entry there is — it launches the same path.
-    Failed,
-}
-
 /// Add the AppImage at `appimage` to the application menu.
 ///
 /// Never fails the install: the AppImage runs whether or not it's in the menu, so problems
 /// are reported, not returned. Even a panic on a malformed image is caught, so the install
 /// is still recorded.
-pub fn integrate(appimage: &Path, install_name: &str, repo: &str, tag: &str) -> Integration {
+pub fn integrate(appimage: &Path, install_name: &str, repo: &str, tag: &str) -> Outcome {
     if opted_out() {
-        return Integration::Declined;
+        return Outcome::Declined;
     }
     let attempt = std::panic::catch_unwind(|| {
         Dirs::user().and_then(|dirs| integrate_into(&dirs, appimage, install_name, repo, tag))
@@ -66,13 +55,13 @@ pub fn integrate(appimage: &Path, install_name: &str, repo: &str, tag: &str) -> 
     let error = match attempt {
         Ok(Ok(Some(files))) => {
             print_info(&format!("Added {install_name} to the application menu"));
-            return Integration::Added(files);
+            return Outcome::Added(files);
         }
         Ok(Ok(None)) => {
             print_info(&format!(
                 "{install_name} asks not to be added to the application menu"
             ));
-            return Integration::Declined;
+            return Outcome::Declined;
         }
         Ok(Err(e)) => format!("{e:#}"),
         Err(_) => "reading the AppImage crashed".to_string(),
@@ -80,7 +69,7 @@ pub fn integrate(appimage: &Path, install_name: &str, repo: &str, tag: &str) -> 
     print_warning(&format!(
         "{install_name} is installed, but couldn't be added to the application menu: {error}"
     ));
-    Integration::Failed
+    Outcome::Failed
 }
 
 /// [`integrate`] into `dirs`, with errors returned. `None` when the app's desktop file opts

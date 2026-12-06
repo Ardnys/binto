@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::BintoError;
+use crate::installer::extras::Extras;
 use crate::matcher::PreviousChoice;
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -14,7 +15,7 @@ pub struct State {
     pub tools: IndexMap<String, ToolEntry>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct ToolEntry {
     pub repo: String,
     pub installed_tag: String,
@@ -44,9 +45,9 @@ pub struct ToolEntry {
     pub last_checked: Option<DateTime<Utc>>,
     pub published_at: Option<DateTime<Utc>>,
     /// Files binto wrote for this tool besides the binary — an AppImage's desktop entry and
-    /// icon. Removed with the tool, and replaced on update.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extra_files: Vec<PathBuf>,
+    /// icon — by the extra that wrote them. Removed with the tool, and replaced on update.
+    #[serde(default, skip_serializing_if = "Extras::is_empty")]
+    pub extras: Extras,
 }
 
 /// What an installed tool's file is.
@@ -260,6 +261,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installer::extras::ExtraKind;
 
     fn entry(name: &str, published: Option<DateTime<Utc>>) -> ToolEntry {
         ToolEntry {
@@ -274,7 +276,7 @@ mod tests {
             etag: None,
             last_checked: None,
             published_at: published,
-            extra_files: Vec::new(),
+            extras: Extras::new(),
         }
     }
 
@@ -353,19 +355,27 @@ asset_pattern = "bat-*-x86_64-unknown-linux-gnu.tar.gz"
         let bat = state.get("bat").unwrap();
         assert_eq!(bat.binary_name, "bat");
         assert_eq!(bat.stem, "");
-        assert!(bat.extra_files.is_empty());
+        assert!(bat.extras.is_empty());
     }
 
-    /// A tool with nothing besides its binary writes no `extra_files = []` noise.
+    /// A tool with nothing besides its binary writes no empty `extras` table.
     #[test]
-    fn empty_desktop_fields_stay_out_of_the_file() {
-        let raw = toml::to_string(&entry("bat", None)).unwrap();
-        assert!(!raw.contains("extra_files"), "{raw}");
+    fn extras_are_written_by_kind_and_only_when_there_are_some() {
+        let mut state = State::default();
+        state.upsert(entry("bat", None));
+        let raw = toml::to_string(&state).unwrap();
+        assert!(!raw.contains("extras"), "{raw}");
 
         let mut appimage = entry("app", None);
-        appimage.extra_files = vec![PathBuf::from("/data/applications/binto-app.desktop")];
-        let back: ToolEntry = toml::from_str(&toml::to_string(&appimage).unwrap()).unwrap();
-        assert_eq!(back.extra_files, appimage.extra_files);
+        appimage.extras = Extras::from([(
+            ExtraKind::Desktop,
+            vec![PathBuf::from("/data/applications/binto-app.desktop")],
+        )]);
+        state.upsert(appimage.clone());
+        let raw = toml::to_string(&state).unwrap();
+        assert!(raw.contains("[tools.app.extras]\ndesktop = ["), "{raw}");
+        let back: State = toml::from_str(&raw).unwrap();
+        assert_eq!(back.get("app").unwrap().extras, appimage.extras);
     }
 
     fn tool_toml(name: &str, path: &Path, kind: Option<&str>) -> String {

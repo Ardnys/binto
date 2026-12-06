@@ -489,7 +489,7 @@ mod tests {
             etag: None,
             last_checked: None,
             published_at: None,
-            extra_files: Vec::new(),
+            extras: Default::default(),
         }
     }
 
