@@ -27,6 +27,9 @@ pub enum RejectReason {
     UnsupportedArchive(&'static str),
     /// An editor extension, ecosystem package, or document shipped in the same release.
     NotABinary(&'static str),
+    /// Installable, but not in the one format the install asked for (`--appimage`, or an
+    /// update of an AppImage), per the format it is.
+    UnwantedFormat(&'static str),
 }
 
 impl RejectReason {
@@ -40,6 +43,7 @@ impl RejectReason {
             RejectReason::Package(_) => "package",
             RejectReason::UnsupportedArchive(_) => "unsupported_archive",
             RejectReason::NotABinary(_) => "not_a_binary",
+            RejectReason::UnwantedFormat(_) => "unwanted_format",
         }
     }
 
@@ -51,7 +55,8 @@ impl RejectReason {
             | RejectReason::Sidecar(m)
             | RejectReason::Package(m)
             | RejectReason::UnsupportedArchive(m)
-            | RejectReason::NotABinary(m) => m,
+            | RejectReason::NotABinary(m)
+            | RejectReason::UnwantedFormat(m) => m,
             RejectReason::Sbom => "sbom.json",
             RejectReason::SourceArchive => "source code",
         }
@@ -82,10 +87,14 @@ pub struct Candidate {
 ///
 /// `tag` is the release these assets came from. It only sharpens the stem — a version is
 /// unrecognisable without the tag that produced it — and never changes what is kept.
+///
+/// `only_format`, when set, rejects every other format: the user asked for that one, so a
+/// better-ranked archive is not an option.
 pub fn apply_hard_filters(
     assets: Vec<Asset>,
     host_arch: &str,
     tag: Option<&str>,
+    only_format: Option<Format>,
 ) -> (Vec<Candidate>, Vec<(Asset, RejectReason)>) {
     let host = facts::canonical_arch(host_arch);
     let mut kept = Vec::new();
@@ -110,6 +119,9 @@ pub fn apply_hard_filters(
             AssetKind::Installable(format) => match (f.os, f.arch) {
                 (OsFact::Foreign(marker), _) => Err(RejectReason::ForeignOs(marker)),
                 (_, ArchFact::Named(arch)) if arch != host => Err(RejectReason::ForeignArch(arch)),
+                _ if only_format.is_some_and(|only| only != format) => {
+                    Err(RejectReason::UnwantedFormat(format.label()))
+                }
                 _ => Ok(format),
             },
         };
@@ -154,7 +166,7 @@ mod tests {
     }
 
     fn kept_names(assets: Vec<Asset>, host_arch: &str) -> Vec<String> {
-        apply_hard_filters(assets, host_arch, None)
+        apply_hard_filters(assets, host_arch, None, None)
             .0
             .into_iter()
             .map(|c| c.asset.name)
@@ -228,6 +240,7 @@ mod tests {
             ],
             "x86_64",
             None,
+            None,
         );
         assert_eq!(
             kept.into_iter().map(|c| c.asset.name).collect::<Vec<_>>(),
@@ -241,6 +254,30 @@ mod tests {
                 "unsupported_archive",
                 "unsupported_archive"
             ]
+        );
+    }
+
+    /// Only after the host has had its say: a Windows AppImage-alike is foreign, not merely
+    /// unwanted.
+    #[test]
+    fn a_required_format_rejects_every_other_one() {
+        let (kept, rejected) = apply_hard_filters(
+            vec![
+                asset("tool-x86_64-linux.tar.gz"),
+                asset("tool-x86_64.AppImage"),
+                asset("tool-aarch64.AppImage"),
+            ],
+            "x86_64",
+            None,
+            Some(Format::AppImage),
+        );
+        assert_eq!(
+            kept.into_iter().map(|c| c.asset.name).collect::<Vec<_>>(),
+            vec!["tool-x86_64.AppImage"]
+        );
+        assert_eq!(
+            rejected.iter().map(|(_, r)| r.label()).collect::<Vec<_>>(),
+            vec!["unwanted_format", "foreign_arch"]
         );
     }
 
@@ -262,6 +299,7 @@ mod tests {
             vec![asset("ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz")],
             "x86_64",
             None,
+            None,
         );
         let c = &kept[0];
         assert_eq!(c.os, OsFact::Linux);
@@ -280,8 +318,8 @@ mod tests {
             ]
         };
 
-        let (untagged, _) = apply_hard_filters(release(), "x86_64", None);
-        let (tagged, _) = apply_hard_filters(release(), "x86_64", Some("14.1.0"));
+        let (untagged, _) = apply_hard_filters(release(), "x86_64", None, None);
+        let (tagged, _) = apply_hard_filters(release(), "x86_64", Some("14.1.0"), None);
 
         assert_eq!(
             untagged.iter().map(|c| c.stem.clone()).collect::<Vec<_>>(),
@@ -306,6 +344,7 @@ mod tests {
             ],
             "x86_64",
             Some("v1.2.3"),
+            None,
         );
         assert_eq!(
             kept.iter().map(|c| c.stem.clone()).collect::<Vec<_>>(),

@@ -8,12 +8,12 @@ use std::collections::HashSet;
 use anyhow::Result;
 use tracing::debug;
 
-use crate::config::Libc;
 use crate::error::BintoError;
 use crate::github::types::Asset;
 use facts::AssetName;
 use filter::{Candidate, apply_hard_filters};
-use rank::{PreferenceProfile, RankedAsset, SelectionNote, notes_for, rank, tie_group_len};
+pub use rank::PreferenceProfile;
+use rank::{RankedAsset, SelectionNote, notes_for, rank, tie_group_len};
 
 /// The asset binto chose, with everything the caller needs to explain the choice.
 #[derive(Debug)]
@@ -69,7 +69,7 @@ pub struct PreviousChoice<'a> {
 /// update, though the tool is already one of them.
 #[tracing::instrument(
     skip_all,
-    fields(repo = repo, tag = tag, arch = user_arch, libc = ?prefer_libc)
+    fields(repo = repo, tag = tag, arch = user_arch, libc = ?profile.libc, only = ?profile.only_format)
 )]
 pub fn match_asset(
     all_assets: Vec<Asset>,
@@ -77,19 +77,18 @@ pub fn match_asset(
     previous: Option<PreviousChoice>,
     repo: &str,
     tag: &str,
-    prefer_libc: Libc,
+    profile: &PreferenceProfile,
 ) -> Result<MatchOutput> {
-    let profile = PreferenceProfile::new(prefer_libc);
-
     // Pattern fast-path: if we have a stored pattern and it matches exactly one asset.
     if let Some(prev) = previous
-        && let Some(selection) = pattern_fast_path(prev, &all_assets, user_arch, tag, &profile)
+        && let Some(selection) = pattern_fast_path(prev, &all_assets, user_arch, tag, profile)
     {
         return Ok(MatchOutput::AutoSelected(selection));
     }
 
     let total_assets = all_assets.len();
-    let (candidates, rejected) = apply_hard_filters(all_assets, user_arch, Some(tag));
+    let (candidates, rejected) =
+        apply_hard_filters(all_assets, user_arch, Some(tag), profile.only_format);
     debug!(
         before = total_assets,
         after = candidates.len(),
@@ -103,14 +102,19 @@ pub fn match_asset(
 
     if candidates.is_empty() {
         debug!(outcome = "no_match", "selection");
-        return Err(BintoError::NoCompatibleAssets {
-            repo: repo.to_string(),
-            tag: tag.to_string(),
+        let (repo, tag) = (repo.to_string(), tag.to_string());
+        return Err(match profile.only_format {
+            Some(format) => BintoError::NoAssetOfFormat {
+                repo,
+                tag,
+                format: format.noun(),
+            },
+            None => BintoError::NoCompatibleAssets { repo, tag },
         }
         .into());
     }
 
-    let ranked = rank(candidates, &profile);
+    let ranked = rank(candidates, profile);
     let tied = tie_group_len(&ranked);
     let ships_variants = distinct_stems(&ranked) > 1;
 
@@ -119,7 +123,7 @@ pub fn match_asset(
             .into_iter()
             .next()
             .expect("tie group of 1 is non-empty");
-        let notes = notes_for(&winner, &profile);
+        let notes = notes_for(&winner, profile);
         trace_selection("auto_selected", &winner, tied, &notes);
         let variant = variant_of(&winner, ships_variants);
         return Ok(MatchOutput::AutoSelected(Selection {
@@ -140,7 +144,7 @@ pub fn match_asset(
         // trim the ranked to tied to get rid of lower ranked ones
         // like unpreferred libc variants
         let runners_up: Vec<RankedAsset> = ranked.into_iter().take(tied).collect();
-        let notes = notes_for(&runners_up[0], &profile);
+        let notes = notes_for(&runners_up[0], profile);
         trace_selection("needs_interaction", &runners_up[0], tied, &notes);
         return Ok(MatchOutput::NeedsInteraction {
             ranked: runners_up,
@@ -148,7 +152,7 @@ pub fn match_asset(
         });
     }
 
-    let notes = notes_for(&ranked[0], &profile);
+    let notes = notes_for(&ranked[0], profile);
     trace_selection("needs_interaction", &ranked[0], tied, &notes);
     Ok(MatchOutput::NeedsInteraction { ranked, notes })
 }
@@ -233,7 +237,8 @@ fn pattern_fast_path(
     }
 
     let asset = all_assets.iter().find(|a| a.name == matched[0])?.clone();
-    let (mut candidates, _) = apply_hard_filters(vec![asset], user_arch, Some(tag));
+    let (mut candidates, _) =
+        apply_hard_filters(vec![asset], user_arch, Some(tag), profile.only_format);
     let candidate = candidates.pop().or_else(|| {
         debug!(
             pattern = pat,
@@ -274,6 +279,7 @@ fn trace_selection(outcome: &str, winner: &RankedAsset, tied: usize, notes: &[Se
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Libc;
 
     fn asset(name: &str) -> Asset {
         Asset {
@@ -302,7 +308,7 @@ mod tests {
             None,
             "acme/tool",
             "v1.2.3",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
 
@@ -330,7 +336,7 @@ mod tests {
             None,
             "BurntSushi/ripgrep",
             "14.1.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
 
@@ -355,7 +361,7 @@ mod tests {
             None,
             "github/gh-skyline",
             "v0.1.9",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
 
@@ -380,7 +386,7 @@ mod tests {
             None,
             "BurntSushi/ripgrep",
             "14.1.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
 
@@ -407,7 +413,7 @@ mod tests {
             None,
             "acme/tool",
             "1.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
 
@@ -425,7 +431,7 @@ mod tests {
             None,
             "dandavison/delta",
             "0.17.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
 
@@ -454,7 +460,7 @@ mod tests {
             None,
             "acme/tool",
             "1.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap_err();
         assert!(matches!(
@@ -477,7 +483,7 @@ mod tests {
             }),
             "acme/tool",
             "1.1.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
 
@@ -515,7 +521,7 @@ mod tests {
             }),
             "acme/tool",
             "1.1.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
 
@@ -543,7 +549,7 @@ mod tests {
             Some(PreviousChoice { pattern, stem }),
             "ozwaldorf/lutgen-rs",
             "lutgen-studio-v0.4.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap()
     }
@@ -592,7 +598,7 @@ mod tests {
             }),
             "acme/tool",
             "1.1.0",
-            Libc::Gnu,
+            &PreferenceProfile::new(Libc::Gnu),
         )
         .unwrap();
         assert_eq!(selected(out), "tool-1.1.0-x86_64-linux-gnu.tar.gz");
@@ -618,6 +624,77 @@ mod tests {
                 "lutgen-cli-v1.1.1"
             )),
             "lutgen-cli-v1.1.1-x86_64-unknown-linux-gnu"
+        );
+    }
+
+    fn appimage_only() -> PreferenceProfile {
+        PreferenceProfile {
+            only_format: Some(facts::Format::AppImage),
+            ..PreferenceProfile::new(Libc::Gnu)
+        }
+    }
+
+    const XOURNALPP: &[&str] = &[
+        "xournalpp-1.3.5-x86_64-linux-gnu.tar.gz",
+        "xournalpp-1.3.5-x86_64.AppImage",
+    ];
+
+    #[test]
+    fn a_required_format_beats_a_better_ranked_one() {
+        let out = match_asset(
+            assets(XOURNALPP),
+            "x86_64",
+            None,
+            "xournalpp/xournalpp",
+            "1.3.5",
+            &appimage_only(),
+        )
+        .unwrap();
+        match out {
+            MatchOutput::AutoSelected(s) => {
+                assert_eq!(s.asset().name, "xournalpp-1.3.5-x86_64.AppImage")
+            }
+            MatchOutput::NeedsInteraction { .. } => panic!("expected an auto-selection"),
+        }
+    }
+
+    /// A stored pattern is a shortcut, not a way around the requirement.
+    #[test]
+    fn a_stored_pattern_cannot_pick_a_format_that_is_not_wanted() {
+        let out = match_asset(
+            assets(XOURNALPP),
+            "x86_64",
+            Some(PreviousChoice {
+                pattern: "xournalpp-*-x86_64-linux-gnu.tar.gz",
+                stem: "xournalpp",
+            }),
+            "xournalpp/xournalpp",
+            "1.3.5",
+            &appimage_only(),
+        )
+        .unwrap();
+        match out {
+            MatchOutput::AutoSelected(s) => {
+                assert_eq!(s.asset().name, "xournalpp-1.3.5-x86_64.AppImage")
+            }
+            MatchOutput::NeedsInteraction { .. } => panic!("expected an auto-selection"),
+        }
+    }
+
+    #[test]
+    fn a_release_without_the_required_format_says_which_it_lacks() {
+        let err = match_asset(
+            assets(&["fd-v10.2.0-x86_64-unknown-linux-gnu.tar.gz"]),
+            "x86_64",
+            None,
+            "sharkdp/fd",
+            "v10.2.0",
+            &appimage_only(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "sharkdp/fd v10.2.0 ships no AppImage for this platform"
         );
     }
 }

@@ -11,6 +11,13 @@ pub enum BintoError {
     #[error("No Linux-compatible assets found for {repo} {tag}")]
     NoCompatibleAssets { repo: String, tag: String },
 
+    #[error("{repo} {tag} ships no {format} for this platform")]
+    NoAssetOfFormat {
+        repo: String,
+        tag: String,
+        format: &'static str,
+    },
+
     #[error("Checksum mismatch for {filename}: expected {expected}, got {got}")]
     ChecksumMismatch {
         filename: String,

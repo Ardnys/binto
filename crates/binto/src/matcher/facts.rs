@@ -350,6 +350,15 @@ impl Format {
             Format::AppImage => "appimage",
         }
     }
+
+    /// What to call an asset of this format in a message: "no AppImage".
+    pub fn noun(self) -> &'static str {
+        match self {
+            Format::Archive(kind) => kind.label(),
+            Format::Raw => "bare binary",
+            Format::AppImage => "AppImage",
+        }
+    }
 }
 
 // -- sidecars ------------------------------------------------------------

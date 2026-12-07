@@ -16,7 +16,8 @@ use crate::github::types::Release;
 use crate::installer::reporter::Prompter;
 use crate::installer::{InstallSpec, default_binary_name};
 use crate::manifest::Manifest;
-use crate::matcher::facts::{AssetName, detect_arch};
+use crate::matcher::PreferenceProfile;
+use crate::matcher::facts::{AssetName, Format, detect_arch};
 use crate::options::ToolOptions;
 use crate::output::{print_info, print_warning};
 use crate::picker;
@@ -211,16 +212,15 @@ impl Target {
     }
 
     /// The release's assets this target may pick from: all of them, less the binaries the
-    /// repo already has tracked, and only its AppImages when asked.
+    /// repo already has tracked.
     fn candidates<'r>(&self, release: &'r Release) -> Cow<'r, Release> {
-        let only_appimage = self.only_appimage();
-        if self.skip_stems.is_empty() && !only_appimage {
+        if self.skip_stems.is_empty() {
             return Cow::Borrowed(release);
         }
         let mut release = release.clone();
         release.assets.retain(|a| {
             let stem = AssetName::new(&a.name).stem(Some(&release.tag_name));
-            !self.skip_stems.contains(&stem) && (!only_appimage || is_appimage(&a.name))
+            !self.skip_stems.contains(&stem)
         });
         Cow::Owned(release)
     }
@@ -235,12 +235,6 @@ impl Target {
                 .as_ref()
                 .is_some_and(|e| e.kind == InstalledKind::AppImage)
     }
-}
-
-/// Whether an asset is an AppImage, by its name.
-fn is_appimage(name: &str) -> bool {
-    use crate::matcher::facts::{AssetKind, Format};
-    AssetName::new(name).facts().kind == AssetKind::Installable(Format::AppImage)
 }
 
 /// The error for installing a tool that is already tracked.
@@ -371,7 +365,7 @@ pub fn spec_for(
         existing.map(ToolEntry::previous_choice),
         &target.repo,
         &format!("Pick an asset for {}", target.label()),
-        prefer.libc,
+        &prefer.profile(target),
         prompter,
     )
     .map_err(|e| explain_no_asset(target, e))?;
@@ -419,6 +413,14 @@ impl Preferences {
             desktop_integration: config.desktop_integration,
         }
     }
+
+    /// How the matcher picks `target`'s asset.
+    fn profile(&self, target: &Target) -> PreferenceProfile {
+        PreferenceProfile {
+            only_format: target.only_appimage().then_some(Format::AppImage),
+            ..PreferenceProfile::new(self.libc)
+        }
+    }
 }
 
 /// With the tracked binaries filtered out, finding no asset means every one the release
@@ -428,12 +430,6 @@ fn explain_no_asset(target: &Target, err: anyhow::Error) -> anyhow::Error {
         err.downcast_ref::<BintoError>(),
         Some(BintoError::NoCompatibleAssets { .. })
     );
-    if nothing_left && target.only_appimage() && target.skip_stems.is_empty() {
-        return anyhow::anyhow!(
-            "{} ships no AppImage for this platform in this release",
-            target.repo
-        );
-    }
     if target.skip_stems.is_empty() || !nothing_left {
         return err;
     }

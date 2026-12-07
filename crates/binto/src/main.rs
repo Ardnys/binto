@@ -31,7 +31,7 @@ use binto_contract::{Candidate, MatchInput, MatchVerdict, Outcome};
 use clap::Parser;
 use console::style;
 use matcher::rank::{RankedAsset, SelectionNote};
-use matcher::{MatchOutput, match_asset};
+use matcher::{MatchOutput, PreferenceProfile, match_asset};
 
 use cli::{Cli, Commands};
 use config::Config;
@@ -297,7 +297,14 @@ fn cmd_match_asset(
     };
 
     let assets = input.assets;
-    let result = match_asset(assets.clone(), &arch, None, repo, &tag, prefer_libc);
+    let result = match_asset(
+        assets.clone(),
+        &arch,
+        None,
+        repo,
+        &tag,
+        &PreferenceProfile::new(prefer_libc),
+    );
 
     let verdict = match result {
         Ok(MatchOutput::AutoSelected(s)) => {
