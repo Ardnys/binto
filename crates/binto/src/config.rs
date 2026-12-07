@@ -12,6 +12,8 @@ pub struct Config {
     pub check_interval_hours: u32,
     pub notify: NotifyMode,
     pub prefer_libc: Libc,
+    /// Add installed AppImages to the application menu, with their icons.
+    pub desktop_integration: bool,
 }
 
 /// Which libc flavor to prefer when a release ships both. The non-preferred flavor stays
@@ -43,6 +45,7 @@ impl Default for Config {
             check_interval_hours: 24,
             notify: NotifyMode::Terminal,
             prefer_libc: Libc::Gnu,
+            desktop_integration: true,
         }
     }
 }

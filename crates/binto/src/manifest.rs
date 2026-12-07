@@ -2,11 +2,12 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use indexmap::IndexMap;
-use serde::{Deserialize, Serialize};
-use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
+use serde::{Deserialize, Deserializer, Serialize};
+use toml_edit::{DocumentMut, Item, Table, Value};
 
 use crate::config::config_dir;
 use crate::error::BintoError;
+use crate::options::ToolOptions;
 
 /// The tag value meaning "track whatever the newest release is" rather than pinning.
 const LATEST: &str = "latest";
@@ -27,6 +28,7 @@ const LATEST: &str = "latest";
 /// "sharkdp/bat" = "latest"
 /// "cli/cli" = "v2.45.0"
 /// "BurntSushi/ripgrep" = { alias = "rg" }
+/// "xournalpp/xournalpp" = { appimage = true, no_desktop = true }
 ///
 /// [tools."restatedev/restate".binaries]
 /// restate-cli = "latest"
@@ -57,10 +59,8 @@ enum RepoSpec {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct RepoTable {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    alias: Option<String>,
+    #[serde(flatten)]
+    spec: ToolSpec,
     /// Present only when the repo ships several binaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binaries: Option<IndexMap<String, BinarySpec>>,
@@ -72,15 +72,22 @@ struct RepoTable {
 #[serde(untagged)]
 enum BinarySpec {
     Tag(String),
-    Table(BinaryTable),
+    Table(ToolSpec),
 }
 
+/// Everything the manifest says about one binary: which release, and how to install it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct BinaryTable {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    alias: Option<String>,
+pub struct ToolSpec {
+    /// The tag to pin to; `None` tracks the latest release. The file spells that
+    /// `"latest"`, or leaves the key out.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "pin"
+    )]
+    pub tag: Option<String>,
+    #[serde(flatten)]
+    pub options: ToolOptions,
 }
 
 /// One installable thing the manifest names, flattened out of the nested file shape.
@@ -92,7 +99,18 @@ pub struct ManifestEntry {
     pub binary: Option<String>,
     /// `None` means "track the latest release"; `Some` pins.
     pub tag: Option<String>,
-    pub alias: Option<String>,
+    pub options: ToolOptions,
+}
+
+impl ManifestEntry {
+    fn new(repo: &str, binary: Option<&str>, spec: ToolSpec) -> Self {
+        Self {
+            repo: repo.to_string(),
+            binary: binary.map(str::to_string),
+            tag: spec.tag,
+            options: spec.options,
+        }
+    }
 }
 
 /// A written tag of `latest` is how the file spells "not pinned".
@@ -100,13 +118,21 @@ fn tag_of(raw: &str) -> Option<String> {
     (raw != LATEST).then(|| raw.to_string())
 }
 
+/// Read a table's `tag`, where `latest` means unpinned just as it does for a bare string.
+fn pin<'de, D: Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(de)?.and_then(|raw| tag_of(&raw)))
+}
+
 impl RepoSpec {
-    /// The `(tag, alias)` this repo states at its own level. Meaningless when `binaries`
-    /// is present, and not consulted then.
-    fn own(&self) -> (Option<String>, Option<String>) {
+    /// What this repo states at its own level. Meaningless when `binaries` is present, and
+    /// not consulted then.
+    fn own(&self) -> ToolSpec {
         match self {
-            RepoSpec::Tag(raw) => (tag_of(raw), None),
-            RepoSpec::Table(t) => (t.tag.as_deref().and_then(tag_of), t.alias.clone()),
+            RepoSpec::Tag(raw) => ToolSpec {
+                tag: tag_of(raw),
+                ..ToolSpec::default()
+            },
+            RepoSpec::Table(t) => t.spec.clone(),
         }
     }
 
@@ -119,10 +145,13 @@ impl RepoSpec {
 }
 
 impl BinarySpec {
-    fn own(&self) -> (Option<String>, Option<String>) {
+    fn own(&self) -> ToolSpec {
         match self {
-            BinarySpec::Tag(raw) => (tag_of(raw), None),
-            BinarySpec::Table(t) => (t.tag.as_deref().and_then(tag_of), t.alias.clone()),
+            BinarySpec::Tag(raw) => ToolSpec {
+                tag: tag_of(raw),
+                ..ToolSpec::default()
+            },
+            BinarySpec::Table(spec) => spec.clone(),
         }
     }
 }
@@ -142,7 +171,11 @@ impl Manifest {
         let raw = std::fs::read_to_string(&path)
             .with_context(|| format!("failed to read {}", path.display()))?;
 
-        toml::from_str(&raw).map_err(|e| BintoError::ManifestCorrupted(e.to_string()).into())
+        Self::parse(&raw)
+    }
+
+    fn parse(raw: &str) -> Result<Self> {
+        toml::from_str(raw).map_err(|e| BintoError::ManifestCorrupted(e.to_string()).into())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -157,53 +190,42 @@ impl Manifest {
             .flat_map(|(repo, spec)| match spec.binaries() {
                 Some(binaries) => binaries
                     .iter()
-                    .map(|(name, bin)| {
-                        let (tag, alias) = bin.own();
-                        ManifestEntry {
-                            repo: repo.clone(),
-                            binary: Some(name.clone()),
-                            tag,
-                            alias,
-                        }
-                    })
+                    .map(|(name, bin)| ManifestEntry::new(repo, Some(name), bin.own()))
                     .collect::<Vec<_>>(),
-                None => {
-                    let (tag, alias) = spec.own();
-                    vec![ManifestEntry {
-                        repo: repo.clone(),
-                        binary: None,
-                        tag,
-                        alias,
-                    }]
-                }
+                None => vec![ManifestEntry::new(repo, None, spec.own())],
             })
     }
 
     /// The entry for one binary of `repo`, or for the repo itself when `binary` is `None`.
     pub fn get(&self, repo: &str, binary: Option<&str>) -> Option<ManifestEntry> {
+        let spec = self.spec(repo, binary)?;
+        // A plain row answers for the repo's one binary, under no name.
+        let lists_binaries = self.tools.get(repo).is_some_and(|s| s.binaries().is_some());
+        Some(ManifestEntry::new(
+            repo,
+            binary.filter(|_| lists_binaries),
+            spec,
+        ))
+    }
+
+    /// What the manifest says about one binary of `repo`, or the repo itself when `binary`
+    /// is `None` or the repo lists no binaries.
+    fn spec(&self, repo: &str, binary: Option<&str>) -> Option<ToolSpec> {
         let spec = self.tools.get(repo)?;
         match (spec.binaries(), binary) {
             // A repo listing binaries only answers for the ones it lists.
-            (Some(binaries), Some(name)) => {
-                let (tag, alias) = binaries.get(name)?.own();
-                Some(ManifestEntry {
-                    repo: repo.to_string(),
-                    binary: Some(name.to_string()),
-                    tag,
-                    alias,
-                })
-            }
+            (Some(binaries), Some(name)) => Some(binaries.get(name)?.own()),
             (Some(_), None) => None,
-            (None, _) => {
-                let (tag, alias) = spec.own();
-                Some(ManifestEntry {
-                    repo: repo.to_string(),
-                    binary: None,
-                    tag,
-                    alias,
-                })
-            }
+            (None, _) => Some(spec.own()),
         }
+    }
+
+    /// How a tracked tool should be installed: its row's options, or the defaults when the
+    /// manifest has no row for it.
+    pub fn options(&self, repo: &str, binary: Option<&str>) -> ToolOptions {
+        self.spec(repo, binary)
+            .map(|spec| spec.options)
+            .unwrap_or_default()
     }
 
     /// The tag this binary is pinned to, if it is pinned.
@@ -236,30 +258,29 @@ impl Manifest {
     // verbatim. A value being rewritten keeps its surrounding decor, including a trailing
     // `# comment`; only a key being removed outright loses it.
 
-    /// Insert or update one binary's entry, recording both `tag` and `alias`.
-    /// Used by `binto install`, which knows both up front.
-    pub fn record_and_save(
-        repo: &str,
-        binary: Option<&str>,
-        tag: Option<&str>,
-        alias: Option<&str>,
-    ) -> Result<()> {
+    /// Write a freshly installed binary's row, whole. Naming a `binary` nests it under the
+    /// repo's `binaries`. Used by `binto install`, which knows everything up front.
+    pub fn record_and_save(repo: &str, binary: Option<&str>, spec: &ToolSpec) -> Result<()> {
         // Hold the global lock across load→edit→write so concurrent `binto` processes don't lose
         // each other's manifest entries.
         let _guard = crate::lock::acquire()?;
         let mut doc = Self::load_doc()?;
-        set_spec(&mut doc, repo, binary, spec_value(tag, alias))?;
+        set_spec(&mut doc, repo, binary, spec_value(spec)?)?;
         Self::write_doc(&doc)
     }
 
-    /// Insert or update only the pin, leaving any `alias` untouched. Used by the
-    /// `update --force` pin toggle and by `adopt`.
-    pub fn set_tag_and_save(repo: &str, binary: Option<&str>, tag: Option<&str>) -> Result<()> {
+    /// Change a tracked tool's row in place. `edit` gets what the row says now (the
+    /// defaults when there is none), and what it leaves is written back, so settings it
+    /// doesn't touch survive. `binary` is the tool's recorded stem; on a plain one-binary
+    /// row it edits the row itself. Used by re-pins, `update --force` and `adopt`.
+    pub fn edit_and_save(
+        repo: &str,
+        binary: Option<&str>,
+        edit: impl FnOnce(&mut ToolSpec),
+    ) -> Result<()> {
         let _guard = crate::lock::acquire()?;
         let mut doc = Self::load_doc()?;
-        let binary = listed_binary(&doc, repo, binary);
-        let alias = existing_alias(&doc, repo, binary);
-        set_spec(&mut doc, repo, binary, spec_value(tag, alias.as_deref()))?;
+        edit_spec(&mut doc, repo, binary, edit)?;
         Self::write_doc(&doc)
     }
 
@@ -319,19 +340,30 @@ fn tools_mut(doc: &mut DocumentMut) -> Result<&mut Table> {
 }
 
 /// The value a spec is written as: a bare tag string when that is all there is, and an
-/// inline table once an alias has to ride along.
-fn spec_value(tag: Option<&str>, alias: Option<&str>) -> Value {
-    match alias {
-        None => Value::from(tag.unwrap_or(LATEST)),
-        Some(alias) => {
-            let mut table = InlineTable::new();
-            if let Some(tag) = tag {
-                table.insert("tag", Value::from(tag));
-            }
-            table.insert("alias", Value::from(alias));
-            Value::InlineTable(table)
-        }
+/// inline table once an option has to ride along. The table comes from the type itself, so
+/// a new option is written without anything here changing.
+fn spec_value(spec: &ToolSpec) -> Result<Value> {
+    if spec.options == ToolOptions::default() {
+        return Ok(Value::from(spec.tag.as_deref().unwrap_or(LATEST)));
     }
+    spec.serialize(toml_edit::ser::ValueSerializer::new())
+        .context("failed to write the manifest entry")
+}
+
+/// Apply `edit` to what the manifest says about `repo` (or one of its `binary`s), and write
+/// the result back. See [`Manifest::edit_and_save`].
+fn edit_spec(
+    doc: &mut DocumentMut,
+    repo: &str,
+    binary: Option<&str>,
+    edit: impl FnOnce(&mut ToolSpec),
+) -> Result<()> {
+    let binary = listed_binary(doc, repo, binary);
+    let mut spec = Manifest::parse(&doc.to_string())?
+        .spec(repo, binary)
+        .unwrap_or_default();
+    edit(&mut spec);
+    set_spec(doc, repo, binary, spec_value(&spec)?)
 }
 
 /// Replace `key`'s value, keeping the decor (a trailing `# comment`) an existing one had.
@@ -388,19 +420,6 @@ fn listed_binary<'a>(doc: &DocumentMut, repo: &str, binary: Option<&'a str>) -> 
     binary.filter(|_| lists_binaries)
 }
 
-/// The alias already recorded for this entry, so a tag-only write does not drop it.
-fn existing_alias(doc: &DocumentMut, repo: &str, binary: Option<&str>) -> Option<String> {
-    let entry = doc.get("tools")?.get(repo)?;
-    let entry = match binary {
-        Some(name) => entry.get("binaries")?.get(name)?,
-        None => entry,
-    };
-    entry
-        .get("alias")
-        .and_then(Item::as_str)
-        .map(str::to_string)
-}
-
 /// Remove an entry without creating anything that was missing. Returns whether it removed.
 fn remove_spec(doc: &mut DocumentMut, repo: &str, binary: Option<&str>) -> bool {
     let Some(tools) = doc.get_mut("tools").and_then(Item::as_table_mut) else {
@@ -441,6 +460,16 @@ mod tests {
         toml::from_str(src).unwrap()
     }
 
+    fn spec(tag: Option<&str>, alias: Option<&str>) -> ToolSpec {
+        ToolSpec {
+            tag: tag.map(str::to_string),
+            options: ToolOptions {
+                alias: alias.map(str::to_string),
+                ..ToolOptions::default()
+            },
+        }
+    }
+
     #[test]
     fn a_bare_tag_string_is_the_whole_entry() {
         let m = parse(
@@ -456,7 +485,7 @@ mod tests {
             bat.tag, None,
             "`latest` means unpinned, not a tag named latest"
         );
-        assert_eq!(bat.alias, None);
+        assert_eq!(bat.options.alias, None);
 
         assert_eq!(m.is_pinned("cli/cli", None).as_deref(), Some("v2.45.0"));
     }
@@ -472,12 +501,12 @@ mod tests {
         );
 
         let rg = m.get("BurntSushi/ripgrep", None).unwrap();
-        assert_eq!(rg.alias.as_deref(), Some("rg"));
+        assert_eq!(rg.options.alias.as_deref(), Some("rg"));
         assert_eq!(rg.tag, None);
 
         let fzf = m.get("junegunn/fzf", None).unwrap();
         assert_eq!(fzf.tag.as_deref(), Some("0.44.0"));
-        assert_eq!(fzf.alias.as_deref(), Some("f"));
+        assert_eq!(fzf.options.alias.as_deref(), Some("f"));
     }
 
     #[test]
@@ -493,7 +522,7 @@ restate-server = { tag = "v1.1.0", alias = "restated" }
         let entries: Vec<ManifestEntry> = m.iter().collect();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].binary.as_deref(), Some("restate-cli"));
-        assert_eq!(entries[1].alias.as_deref(), Some("restated"));
+        assert_eq!(entries[1].options.alias.as_deref(), Some("restated"));
     }
 
     /// The coupling this whole change exists to remove: pinning one binary must leave its
@@ -554,7 +583,13 @@ tool-cli = "latest"
     #[test]
     fn writing_a_bare_repo_keeps_the_file_to_one_line() {
         let mut d = DocumentMut::new();
-        set_spec(&mut d, "sharkdp/bat", None, spec_value(None, None)).unwrap();
+        set_spec(
+            &mut d,
+            "sharkdp/bat",
+            None,
+            spec_value(&ToolSpec::default()).unwrap(),
+        )
+        .unwrap();
 
         assert_eq!(d.to_string(), "[tools]\n\"sharkdp/bat\" = \"latest\"\n");
     }
@@ -566,7 +601,7 @@ tool-cli = "latest"
             &mut d,
             "BurntSushi/ripgrep",
             None,
-            spec_value(Some("14.1.0"), Some("rg")),
+            spec_value(&spec(Some("14.1.0"), Some("rg"))).unwrap(),
         )
         .unwrap();
 
@@ -579,6 +614,7 @@ tool-cli = "latest"
             parse(&out)
                 .get("BurntSushi/ripgrep", None)
                 .unwrap()
+                .options
                 .alias
                 .as_deref(),
             Some("rg")
@@ -592,14 +628,14 @@ tool-cli = "latest"
             &mut d,
             "acme/tool",
             Some("tool-cli"),
-            spec_value(None, None),
+            spec_value(&ToolSpec::default()).unwrap(),
         )
         .unwrap();
         set_spec(
             &mut d,
             "acme/tool",
             Some("tool-server"),
-            spec_value(Some("v1.1.0"), None),
+            spec_value(&spec(Some("v1.1.0"), None)).unwrap(),
         )
         .unwrap();
 
@@ -623,7 +659,7 @@ tool-cli = "latest"
             &mut d,
             "sharkdp/bat",
             None,
-            spec_value(Some("v0.25.0"), None),
+            spec_value(&spec(Some("v0.25.0"), None)).unwrap(),
         )
         .unwrap();
 
@@ -636,24 +672,95 @@ tool-cli = "latest"
     }
 
     #[test]
-    fn clearing_a_pin_keeps_the_alias() {
-        let mut d = doc(r#"[tools]
-"BurntSushi/ripgrep" = { tag = "14.1.0", alias = "rg" }
-"#);
-
-        let alias = existing_alias(&d, "BurntSushi/ripgrep", None);
+    fn an_appimage_row_round_trips_and_survives_a_repin() {
+        let mut d = doc("[tools]\n");
+        let appimage = ToolSpec {
+            tag: None,
+            options: ToolOptions {
+                appimage: true,
+                no_desktop: true,
+                ..ToolOptions::default()
+            },
+        };
         set_spec(
             &mut d,
-            "BurntSushi/ripgrep",
+            "xournalpp/xournalpp",
             None,
-            spec_value(None, alias.as_deref()),
+            spec_value(&appimage).unwrap(),
         )
         .unwrap();
+        assert!(
+            d.to_string()
+                .contains(r#""xournalpp/xournalpp" = { appimage = true, no_desktop = true }"#),
+            "{d}"
+        );
+
+        edit_spec(&mut d, "xournalpp/xournalpp", Some("xournalpp"), |s| {
+            s.tag = Some("v1.3.5".to_string());
+        })
+        .unwrap();
+        let row = parse(&d.to_string())
+            .get("xournalpp/xournalpp", None)
+            .unwrap();
+        assert_eq!(row.tag.as_deref(), Some("v1.3.5"));
+        assert!(row.options.appimage && row.options.no_desktop);
+
+        // A plain row is neither.
+        let bat = parse("[tools]\n\"sharkdp/bat\" = \"latest\"\n")
+            .get("sharkdp/bat", None)
+            .unwrap();
+        assert_eq!(bat.options, ToolOptions::default());
+    }
+
+    #[test]
+    fn clearing_a_pin_keeps_the_alias() {
+        let mut d = doc(r#"[tools]
+"BurntSushi/ripgrep" = { tag = "14.1.0", alias = "rg" } # mine
+"#);
+
+        edit_spec(&mut d, "BurntSushi/ripgrep", None, |s| s.tag = None).unwrap();
+
+        let out = d.to_string();
+        assert!(out.contains(r#"{ alias = "rg" } # mine"#), "{out}");
+        let rg = parse(&out).get("BurntSushi/ripgrep", None).unwrap();
+        assert_eq!(rg.tag, None);
+        assert_eq!(rg.options.alias.as_deref(), Some("rg"));
+    }
+
+    /// Every field the type has is written and read back: the writer is generated from
+    /// the type, so a new option can't be forgotten in it.
+    #[test]
+    fn every_setting_round_trips() {
+        let all = ToolSpec {
+            tag: Some("v2.0.0".to_string()),
+            options: ToolOptions {
+                alias: Some("x".to_string()),
+                appimage: true,
+                no_desktop: true,
+            },
+        };
+        let mut d = DocumentMut::new();
+        set_spec(&mut d, "a/b", None, spec_value(&all).unwrap()).unwrap();
+        set_spec(&mut d, "c/d", Some("d-cli"), spec_value(&all).unwrap()).unwrap();
 
         let m = parse(&d.to_string());
-        let rg = m.get("BurntSushi/ripgrep", None).unwrap();
-        assert_eq!(rg.tag, None);
-        assert_eq!(rg.alias.as_deref(), Some("rg"));
+        for (repo, binary) in [("a/b", None), ("c/d", Some("d-cli"))] {
+            let row = m.get(repo, binary).unwrap();
+            assert_eq!(row.tag, all.tag, "{repo}");
+            assert_eq!(row.options, all.options, "{repo}");
+        }
+    }
+
+    #[test]
+    fn a_table_tag_of_latest_is_unpinned_too() {
+        let m = parse(
+            r#"[tools]
+"a/b" = { tag = "latest", alias = "b2" }
+"#,
+        );
+        assert_eq!(m.is_pinned("a/b", None), None);
+        assert_eq!(m.options("a/b", None).alias.as_deref(), Some("b2"));
+        assert_eq!(m.options("not/listed", None), ToolOptions::default());
     }
 
     /// `update --force` and `remove` name the tool by its recorded stem, which a plain
@@ -666,7 +773,13 @@ tool-cli = "latest"
         let binary = listed_binary(&d, "BurntSushi/ripgrep", Some("ripgrep"));
         assert_eq!(binary, None);
 
-        set_spec(&mut d, "BurntSushi/ripgrep", binary, spec_value(None, None)).unwrap();
+        set_spec(
+            &mut d,
+            "BurntSushi/ripgrep",
+            binary,
+            spec_value(&ToolSpec::default()).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             d.to_string(),
             "[tools]\n\"BurntSushi/ripgrep\" = \"latest\"\n"

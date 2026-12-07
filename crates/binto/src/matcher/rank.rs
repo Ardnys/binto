@@ -16,7 +16,7 @@ use crate::installer::extract::ArchiveKind;
 use crate::matcher::facts::{ArchFact, Format, LibcFact, OsFact};
 use crate::matcher::filter::Candidate;
 
-/// The ordered preferences binto ranks by.
+/// The ordered preferences binto ranks by, and the one requirement a user can add.
 ///
 /// Plain data with no behaviour of its own, so a `[preferences]` config table can
 /// construct one later without touching the ranking logic.
@@ -26,6 +26,9 @@ pub struct PreferenceProfile {
     pub libc: Libc,
     /// Packaging formats, best first. A format missing from this list ranks last.
     pub format_order: Vec<Format>,
+    /// Install this format or nothing. A requirement, not a preference: the hard filters
+    /// reject every other format instead of ranking it lower.
+    pub only_format: Option<Format>,
 }
 
 impl PreferenceProfile {
@@ -49,6 +52,7 @@ impl PreferenceProfile {
                 Format::Raw,
                 Format::AppImage,
             ],
+            only_format: None,
         }
     }
 }
@@ -279,7 +283,7 @@ mod tests {
     /// pre-filtered candidates.
     fn ranked(names: &[&str], host_arch: &str, libc: Libc) -> Vec<RankedAsset> {
         let assets = names.iter().map(|n| asset(n)).collect();
-        let (candidates, _) = apply_hard_filters(assets, host_arch, None);
+        let (candidates, _) = apply_hard_filters(assets, host_arch, None, None);
         rank(candidates, &PreferenceProfile::new(libc))
     }
 

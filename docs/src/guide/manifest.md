@@ -9,15 +9,16 @@ commented-out entries survive.
 
 ## Format
 
-Each repository is a key under `[tools]`. Its value is either a tag, or a table with `tag`
-and/or `alias`. The tag `"latest"` tracks the newest release; any other tag pins the tool to
-that release.
+Each repository is a key under `[tools]`. Its value is either a tag, or a table with any of
+`tag`, `alias`, `appimage` and `no_desktop`. The tag `"latest"` tracks the newest release; any
+other tag pins the tool to that release.
 
 ```toml
 [tools]
 "sharkdp/bat" = "latest"
-"cli/cli" = "v2.45.0"                     # pinned to this release
-"sharkdp/fd" = { alias = "fdfind" }       # installed and tracked as `fdfind`
+"cli/cli" = "v2.45.0"                       # pinned to this release
+"sharkdp/fd" = { alias = "fdfind" }         # installed and tracked as `fdfind`
+"xournalpp/xournalpp" = { appimage = true } # installed as an AppImage
 
 # comment an entry out to keep it around without syncing it
 # "junegunn/fzf" = "latest"
@@ -27,6 +28,12 @@ that release.
 lutgen-cli = "latest"
 lutgen-studio = { tag = "lutgen-studio-v0.3.0", alias = "lutgen-gui" }
 ```
+
+`appimage = true` marks a tool installed as an [AppImage](installing.md#appimages), so
+`binto sync` on another machine picks the AppImage again. `no_desktop = true` keeps that
+AppImage out of the application menu, the way `binto install --no-desktop` does; binto writes it
+when you pass that flag. Both can be combined with `tag` and `alias`, and work per binary under
+`binaries` too.
 
 ### Repositories with several binaries
 

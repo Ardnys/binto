@@ -2,6 +2,7 @@ pub mod binary;
 pub mod checksum;
 pub mod download;
 pub mod extract;
+pub mod extras;
 pub mod plan;
 pub mod reporter;
 pub mod run;
@@ -11,14 +12,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use chrono::Utc;
 
+use crate::appimage;
 use crate::error::BintoError;
 use crate::github::types::{Asset, Release};
 use crate::installer::extract::ArchiveKind;
 use crate::matcher::facts::AssetName;
 use crate::matcher::pattern::asset_to_pattern;
 use crate::output::{print_info, print_warning};
-use crate::state::ToolEntry;
+use crate::state::{InstalledKind, ToolEntry};
 use extract::{BinarySearchResult, find_binary};
+use extras::Extras;
 use reporter::{Prompter, Reporter};
 
 /// RAII guard that removes temp files on drop.
@@ -97,6 +100,9 @@ pub struct InstallSpec {
     etag: Option<String>,
     /// The tracked entry this replaces, for an update.
     replaces: Option<ToolEntry>,
+    /// Add an AppImage to the application menu: the config allows it and the tool's
+    /// options don't opt out.
+    desktop: bool,
 }
 
 impl InstallSpec {
@@ -170,11 +176,30 @@ impl InstallSpec {
 
         let installed_path =
             binary::atomic_install(&binary_src, &self.install_dir, &self.install_name)?;
+        // What the file is, not what its asset was called: releases don't always spell
+        // `.AppImage`.
+        let appimage = appimage::kind(&installed_path);
+        let none = Extras::new();
+        let previous = self.replaces.as_ref().map_or(&none, |e| &e.extras);
+        let ctx = extras::Context {
+            installed: &installed_path,
+            appimage,
+            install_name: &self.install_name,
+            repo: &self.repo,
+            tag: &self.release.tag_name,
+            desktop: self.desktop,
+        };
+        let extras = extras::apply(&ctx, previous);
 
         // Guard drops with `dl`, removing the temp files (it owns the cache paths, not
         // installed_path).
         Ok(InstallResult {
-            tool_entry: self.tool_entry(&installed_path, dl.sha256.clone()),
+            tool_entry: self.tool_entry(
+                &installed_path,
+                InstalledKind::from(appimage),
+                dl.sha256.clone(),
+                extras,
+            ),
             installed_path,
             variant: self.variant.clone(),
         })
@@ -211,7 +236,13 @@ impl InstallSpec {
     }
 
     /// The state entry recording this installation.
-    fn tool_entry(&self, installed_path: &Path, sha256: Option<String>) -> ToolEntry {
+    fn tool_entry(
+        &self,
+        installed_path: &Path,
+        kind: InstalledKind,
+        sha256: Option<String>,
+        extras: Extras,
+    ) -> ToolEntry {
         ToolEntry {
             repo: self.repo.clone(),
             installed_tag: self.release.tag_name.clone(),
@@ -221,10 +252,12 @@ impl InstallSpec {
             // entries apart even when one carries an `--alias`.
             stem: AssetName::new(&self.asset.name).stem(Some(&self.release.tag_name)),
             asset_pattern: asset_to_pattern(&self.asset.name, &self.release.tag_name),
+            kind,
             installed_sha256: sha256,
             etag: self.etag.clone(),
             last_checked: Some(Utc::now()),
             published_at: Some(self.release.published_at),
+            extras,
         }
     }
 

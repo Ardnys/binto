@@ -1,11 +1,10 @@
 // TODO: this file is a bit redundant. could be moved to matcher::mod.rs
 use anyhow::Result;
 
-use crate::config::Libc;
 use crate::github::types::{Asset, Release};
 use crate::installer::default_binary_name;
 use crate::installer::reporter::Prompter;
-use crate::matcher::{MatchOutput, PreviousChoice, distinct_stems, match_asset};
+use crate::matcher::{MatchOutput, PreferenceProfile, PreviousChoice, distinct_stems, match_asset};
 use crate::output::{print_info, print_warning};
 
 /// One asset, chosen, plus which of the repo's binaries it turned out to be.
@@ -28,7 +27,7 @@ pub fn select_asset(
     previous: Option<PreviousChoice>,
     repo: &str,
     prompt: &str,
-    prefer_libc: Libc,
+    profile: &PreferenceProfile,
     prompter: &dyn Prompter,
 ) -> Result<SelectedAsset> {
     let assume_yes = !prompter.interactive();
@@ -38,7 +37,7 @@ pub fn select_asset(
         previous,
         repo,
         &release.tag_name,
-        prefer_libc,
+        profile,
     )?;
 
     let selected = match match_output {

@@ -3,14 +3,18 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use chrono::Utc;
 
+use crate::appimage;
 use crate::config::Config;
 use crate::installer::checksum::sha256_file;
 use crate::installer::extract::is_executable;
+use crate::installer::extras::{self, Extras};
 use crate::manifest::Manifest;
 use crate::output::{print_success, print_warning};
-use crate::state::{State, ToolEntry};
+use crate::state::{InstalledKind, State, ToolEntry};
 
-pub async fn cmd_adopt(path: String, repo: String, _config: &Config) -> Result<()> {
+const UNKNOWN_TAG: &str = "unknown";
+
+pub async fn cmd_adopt(path: String, repo: String, config: &Config) -> Result<()> {
     let bin_path = PathBuf::from(&path);
 
     if !bin_path.exists() {
@@ -41,27 +45,47 @@ pub async fn cmd_adopt(path: String, repo: String, _config: &Config) -> Result<(
     }
 
     let sha256 = sha256_file(&bin_path).ok();
+    let install_path = bin_path.canonicalize().unwrap_or(bin_path.clone());
 
+    // An AppImage someone downloaded by hand is exactly the one missing from the menu. The
+    // tool may already have a manifest row (adopted on another machine, say) whose options
+    // count here as they would for an install.
+    let options = Manifest::load()?.options(&repo, None);
+    let appimage = appimage::kind(&install_path);
+    let ctx = extras::Context {
+        installed: &install_path,
+        appimage,
+        install_name: &binary_name,
+        repo: &repo,
+        tag: UNKNOWN_TAG,
+        desktop: options.wants_desktop(config.desktop_integration),
+    };
+    let extras = extras::apply(&ctx, &Extras::new());
+
+    // No asset was involved, so there is no stem, asset pattern or release date to record;
+    // the first update fills them in.
     let entry = ToolEntry {
         repo: repo.clone(),
-        installed_tag: "unknown".to_string(),
-        install_path: bin_path.canonicalize().unwrap_or(bin_path.clone()),
+        installed_tag: UNKNOWN_TAG.to_string(),
+        install_path,
         binary_name: binary_name.clone(),
-        // No asset was involved, so there is no name to read a stem off. Like
-        // `asset_pattern`, the first update fills it in.
-        stem: String::new(),
-        asset_pattern: String::new(),
+        kind: InstalledKind::from(appimage),
         installed_sha256: sha256,
-        etag: None,
         last_checked: Some(Utc::now()),
-        published_at: None,
+        extras,
+        ..ToolEntry::default()
     };
 
+    let is_appimage = entry.kind == InstalledKind::AppImage;
     State::mutate(|s| s.upsert(entry))?;
 
     // Record the adopted tool in the portable manifest (unpinned) so `binto sync` on another
     // machine reinstalls it from its GitHub releases.
-    Manifest::set_tag_and_save(&repo, None, None)?;
+    // An AppImage is marked as one, so that machine installs the AppImage too.
+    Manifest::edit_and_save(&repo, None, |spec| {
+        spec.tag = None;
+        spec.options.appimage = is_appimage;
+    })?;
 
     print_success(&format!(
         "Adopted {binary_name} ({repo}). Run `binto update {binary_name}` to detect the current version."

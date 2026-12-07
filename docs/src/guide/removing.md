@@ -8,7 +8,9 @@ binto remove rg -y   # don't ask for confirmation
 ```
 
 `binto remove <name>` deletes the binary, stops tracking it, and removes it from the
-[manifest](manifest.md).
+[manifest](manifest.md). For an [AppImage](installing.md#appimages) it also deletes the
+application-menu entry and icon. `binto sync --prune` and `binto uninstall` (when removing
+installed binaries) do the same.
 
 ## Clearing the download cache
 

@@ -14,3 +14,6 @@ binto doesn't know the adopted binary's version yet. Run `binto update <name>` o
 installs the latest release in place, and from then on the tool is updated like any other.
 
 The tool is tracked by its file name, so `~/.local/bin/fzf` becomes `fzf`.
+
+Adopting an AppImage file also adds it to the application menu, in place and under its file
+name. See [AppImages](installing.md#appimages).

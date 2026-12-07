@@ -1,4 +1,5 @@
 mod adopt;
+mod appimage;
 mod clean;
 mod cli;
 mod config;
@@ -10,6 +11,7 @@ mod lock;
 mod logging;
 mod manifest;
 mod matcher;
+mod options;
 mod output;
 mod picker;
 mod reporter;
@@ -29,13 +31,14 @@ use binto_contract::{Candidate, MatchInput, MatchVerdict, Outcome};
 use clap::Parser;
 use console::style;
 use matcher::rank::{RankedAsset, SelectionNote};
-use matcher::{MatchOutput, match_asset};
+use matcher::{MatchOutput, PreferenceProfile, match_asset};
 
 use cli::{Cli, Commands};
 use config::Config;
 use config::Libc;
 use error::{BintoError, is_interrupted};
 use installer::checksum::find_checksum_asset;
+use installer::extras;
 use output::{print_error, print_info, print_status, print_success, print_warning};
 use state::{State, ToolEntry};
 
@@ -132,13 +135,20 @@ async fn run(cli: Cli) -> Result<()> {
         Commands::Install {
             repo,
             tag,
-            alias,
+            tool,
             to,
             prerelease,
             yes,
         } => {
             let repo = parse_repo(&repo)?;
-            install::cmd_install(&repo, tag, alias, to, prerelease, yes, &config).await?;
+            let options = install::InstallOptions {
+                tag,
+                tool: tool.into(),
+                to,
+                include_prerelease: prerelease,
+                assume_yes: yes,
+            };
+            install::cmd_install(&repo, options, &config).await?;
         }
         Commands::List { json } => {
             cmd_list(json, &config)?;
@@ -287,7 +297,14 @@ fn cmd_match_asset(
     };
 
     let assets = input.assets;
-    let result = match_asset(assets.clone(), &arch, None, repo, &tag, prefer_libc);
+    let result = match_asset(
+        assets.clone(),
+        &arch,
+        None,
+        repo,
+        &tag,
+        &PreferenceProfile::new(prefer_libc),
+    );
 
     let verdict = match result {
         Ok(MatchOutput::AutoSelected(s)) => {
@@ -398,9 +415,9 @@ fn cmd_list(json: bool, _config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Delete a managed tool's binary from disk and drop it from `state`. Does NOT save state or
-/// touch the manifest — callers run it inside `State::try_mutate` (and `sync --prune`
-/// deliberately leaves the manifest alone). Returns the removed entry so callers can sync the manifest by repo.
+/// Delete a managed tool's binary, and the files installed with it, from disk and drop it
+/// from `state`. Does NOT save state or touch the manifest — callers run it inside
+/// `State::try_mutate` (and `sync --prune` deliberately leaves the manifest alone). Returns the removed entry so callers can sync the manifest by repo.
 /// Shared by `binto remove` and `binto sync --prune`.
 pub fn remove_tool(state: &mut State, name: &str) -> Result<ToolEntry> {
     let entry = state.require(name)?.clone();
@@ -414,6 +431,8 @@ pub fn remove_tool(state: &mut State, name: &str) -> Result<ToolEntry> {
             entry.install_path.display()
         ));
     }
+    // The desktop entry and icon go with it, or the menu keeps a launcher for nothing.
+    extras::remove(&entry.extras);
 
     state.remove(name);
     Ok(entry)

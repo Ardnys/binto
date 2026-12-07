@@ -1,6 +1,38 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+
+use crate::options::ToolOptions;
+
+/// `binto install`'s flags for how the tool is installed. Recorded in the manifest, so
+/// updates and `sync` install it the same way.
+#[derive(Args, Debug)]
+pub struct ToolFlags {
+    /// Install the binary under this name instead of the repo-derived default
+    #[arg(short = 'a', long)]
+    alias: Option<String>,
+    /// Install the release's AppImage, even when it also ships an archive
+    #[arg(long)]
+    appimage: bool,
+    /// Don't add an AppImage to the application menu
+    #[arg(long)]
+    no_desktop: bool,
+}
+
+impl From<ToolFlags> for ToolOptions {
+    fn from(flags: ToolFlags) -> Self {
+        let ToolFlags {
+            alias,
+            appimage,
+            no_desktop,
+        } = flags;
+        Self {
+            alias,
+            appimage,
+            no_desktop,
+        }
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -31,9 +63,8 @@ pub enum Commands {
         /// Pin to a specific release tag instead of picking interactively
         #[arg(short = 't', long)]
         tag: Option<String>,
-        /// Install the binary under this name instead of the repo-derived default
-        #[arg(short = 'a', long)]
-        alias: Option<String>,
+        #[command(flatten)]
+        tool: ToolFlags,
         /// Install into this directory instead of the configured install_dir
         #[arg(long, value_name = "PATH")]
         to: Option<PathBuf>,
