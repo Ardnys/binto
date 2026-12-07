@@ -225,7 +225,7 @@ impl<'a, 'b> Image<'a, 'b> {
                 Some((w.parse().ok()?, p.clone()))
             })
             .collect();
-        sized.sort_by(|a, b| b.0.cmp(&a.0));
+        sized.sort_by_key(|a| std::cmp::Reverse(a.0));
         candidates.extend(sized.into_iter().map(|(_, p)| p));
         candidates.extend(["svg", "png", "svgz"].map(|ext| PathBuf::from(format!("{name}.{ext}"))));
 
