@@ -2,6 +2,33 @@
 
 All notable changes to binto are documented here.
 
+## [0.5.0] - 2026-12-07
+
+### 🚀 Features
+
+- Add appimage support ([eb67f98](https://github.com/Ardnys/binto/commit/eb67f98f9ab990bc94903dac764baa9a70c5f454))
+- Add tool kind to state ([5dc0b24](https://github.com/Ardnys/binto/commit/5dc0b241d6fd751fa24ebd9f2c75827026a9cfe1))
+- Single source of truth for tool settings ([4b54bc2](https://github.com/Ardnys/binto/commit/4b54bc254254725bd6d8e4245335b6dae5d7d8f3))
+- Handle extra files for appimage ([382045e](https://github.com/Ardnys/binto/commit/382045e34c10cce76cace16eb2a46e5b1d69e752))
+- AppImage filter rule ([bf5c7ab](https://github.com/Ardnys/binto/commit/bf5c7ab556fc77d50af664d7c2fbab9ea08c0149))
+
+### 🐛 Bug Fixes
+
+- --to flag fix ([5336eb1](https://github.com/Ardnys/binto/commit/5336eb18691d74f0b2b0e0f6b0af8686e34824f1))
+- Failed menu update deleting icon, wrong erros for appimage ([1feb56d](https://github.com/Ardnys/binto/commit/1feb56d6847fb69d240ef53f6bb9a0eca6545a52))
+
+### 📚 Documentation
+
+- Update docs with the new desktop flag behaviour ([560844f](https://github.com/Ardnys/binto/commit/560844f88baedfa725562068dee9b5e77ab6d61c))
+
+### 🔧 Build and CI
+
+- Fix clippy error ([68b8e3c](https://github.com/Ardnys/binto/commit/68b8e3c3f4379fb78505adc0d0b3269f5bc9f200))
+
+### ⚙️ Miscellaneous
+
+- Update rust-reviewer with new rules ([ed2f80c](https://github.com/Ardnys/binto/commit/ed2f80ce3aca3661f93a500788435a26fd8835ed))
+
 ## [0.4.0] - 2026-10-24
 
 ### 🚀 Features
@@ -132,6 +159,7 @@ All notable changes to binto are documented here.
 - Cargo clippy --fix ([e3a5822](https://github.com/Ardnys/binto/commit/e3a5822830ffa3dd5fe58e8de38b7fe73e737c78))
 - Use rustls instead of native-tls for cross-compilation ([973068c](https://github.com/Ardnys/binto/commit/973068c711f35dbf6743c959401116b94535d6bd))
 
+[0.5.0]: https://github.com/Ardnys/binto/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Ardnys/binto/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Ardnys/binto/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Ardnys/binto/compare/v0.1.2...v0.2.0
