@@ -10,8 +10,8 @@ commented-out entries survive.
 ## Format
 
 Each repository is a key under `[tools]`. Its value is either a tag, or a table with any of
-`tag`, `alias`, `appimage` and `no_desktop`. The tag `"latest"` tracks the newest release; any other tag pins the
-tool to that release.
+`tag`, `alias`, `appimage` and `no_desktop`. The tag `"latest"` tracks the newest release; any
+other tag pins the tool to that release.
 
 ```toml
 [tools]

@@ -67,8 +67,9 @@ on the AppImage. See [AppImages](#appimages).
 
 **`--no-desktop`** skips the application-menu entry for an AppImage. binto records the choice in
 the [manifest](manifest.md) as `no_desktop = true`, so updates, and `binto sync` on another
-machine, skip it too. To get the entry back, delete `no_desktop` from the tool's manifest entry:
-the next update adds it.
+machine, skip it too. To get the entry back, delete `no_desktop` from the tool's manifest entry.
+The entry comes back the next time binto installs the tool: when `binto update` finds a newer
+release, or when `binto sync` installs it on a machine that doesn't have it yet.
 
 **`-y, --yes`** never asks: binto takes the latest release (unless `-t` is given), the best
 asset, and installs over an unmanaged binary of the same name.
@@ -96,6 +97,8 @@ along with the tool.
 
 To turn the menu entry off for one tool use `--no-desktop`; to turn it off everywhere set
 [`desktop_integration = false`](../reference/configuration.md) (this isn't remembered per tool).
+Changing the setting applies the next time binto installs each tool, so entries already in the
+menu stay until that tool's next update to a newer release.
 
 binto also follows the AppImage opt-outs and skips the entry when:
 
