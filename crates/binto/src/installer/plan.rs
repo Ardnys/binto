@@ -424,24 +424,29 @@ impl Preferences {
 }
 
 /// With the tracked binaries filtered out, finding no asset means every one the release
-/// ships is installed already.
+/// ships is installed already — or, when a format is required, every one in that format.
 fn explain_no_asset(target: &Target, err: anyhow::Error) -> anyhow::Error {
-    let nothing_left = matches!(
-        err.downcast_ref::<BintoError>(),
-        Some(BintoError::NoCompatibleAssets { .. })
-    );
-    if target.skip_stems.is_empty() || !nothing_left {
+    if target.skip_stems.is_empty() {
         return err;
     }
-    let hint = match target.source {
-        ReleaseSource::Tag(_) => "Pass `--alias <name>` to re-pin one of them",
-        _ => "Run `binto update` to upgrade them",
+    let (repo, managed) = (&target.repo, target.skip_stems.join(", "));
+    let explained = match err.downcast_ref::<BintoError>() {
+        Some(BintoError::NoCompatibleAssets { .. }) => {
+            let hint = match target.source {
+                ReleaseSource::Tag(_) => "Pass `--alias <name>` to re-pin one of them",
+                _ => "Run `binto update` to upgrade them",
+            };
+            format!("every binary {repo} ships is already managed by binto ({managed}). {hint}.")
+        }
+        // The release may still ship that format for a binary binto manages, so don't claim
+        // it ships none.
+        Some(BintoError::NoAssetOfFormat { format, .. }) => format!(
+            "{repo} ships no {format} for this platform besides the binaries binto already \
+             manages ({managed})"
+        ),
+        _ => return err,
     };
-    anyhow::anyhow!(
-        "every binary {} ships is already managed by binto ({}). {hint}.",
-        target.repo,
-        target.skip_stems.join(", ")
-    )
+    anyhow::anyhow!(explained)
 }
 
 #[cfg(test)]
@@ -786,6 +791,33 @@ mod tests {
         let target = install(&st, "ozwaldorf/lutgen", latest(), ToolOptions::default()).unwrap();
         let s = spec(&target, release("v1.2.0", LUTGEN));
         assert_eq!(s.asset.name, LUTGEN[1]);
+    }
+
+    /// Both binaries ship as AppImages, and both are tracked: saying the repo ships no
+    /// AppImage would be wrong.
+    #[test]
+    fn appimage_flag_with_every_appimage_tracked_mentions_them() {
+        let st = state(&[
+            entry("acme/tool", "tool-cli", "tool-cli", "/b/x"),
+            entry("acme/tool", "tool-server", "tool-server", "/b/y"),
+        ]);
+        let target = install(&st, "acme/tool", latest(), appimage()).unwrap();
+        let rel = release(
+            "v1.0.0",
+            &[
+                "tool-cli-1.0.0-x86_64.AppImage",
+                "tool-server-1.0.0-x86_64.AppImage",
+                "tool-gui-1.0.0-x86_64-linux.tar.gz",
+            ],
+        );
+        let err = spec_for(&target, rel, None, &PREFS, &AssumeYes)
+            .err()
+            .unwrap();
+        assert_eq!(
+            err.to_string(),
+            "acme/tool ships no AppImage for this platform besides the binaries binto already \
+             manages (tool-cli, tool-server)"
+        );
     }
 
     #[test]

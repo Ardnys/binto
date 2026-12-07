@@ -81,24 +81,22 @@ fn record_in_manifest(
     tool: &ToolOptions,
 ) -> Result<()> {
     // An AppImage is recorded as one, so `sync` elsewhere doesn't pick an archive that
-    // happens to outrank it. A re-pin may have switched it either way (`--appimage`).
-    let appimage = done.result.tool_entry.kind == InstalledKind::AppImage;
+    // happens to outrank it. That only adds to what was asked: a file that turns out not to
+    // be one doesn't undo `--appimage` or a row's `appimage = true`.
+    let mut flags = tool.clone();
+    flags.appimage |= done.result.tool_entry.kind == InstalledKind::AppImage;
     if let Some(previous) = &done.replaced {
         // By the stem it was tracked under, which names its manifest row even if this
         // release spells its asset differently; on a plain one-binary row the manifest maps
         // it back to the row itself.
         Manifest::edit_and_save(repo, previous.binary(), |spec| {
             spec.tag = tag.map(str::to_string);
-            spec.options.merge_flags(tool);
-            spec.options.appimage = appimage;
+            spec.options.merge_flags(&flags);
         })
     } else {
         let spec = ToolSpec {
             tag: tag.map(str::to_string),
-            options: ToolOptions {
-                appimage,
-                ..tool.clone()
-            },
+            options: flags,
         };
         Manifest::record_and_save(repo, done.result.variant.as_deref(), &spec)
     }

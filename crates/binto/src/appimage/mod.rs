@@ -73,7 +73,9 @@ pub fn integrate(appimage: &Path, install_name: &str, repo: &str, tag: &str) -> 
 }
 
 /// [`integrate`] into `dirs`, with errors returned. `None` when the app's desktop file opts
-/// out of integration. Writes nothing unless it writes everything.
+/// out of integration. On an error it leaves no new file behind. A file an earlier install
+/// wrote at the same path may be overwritten, but is never removed: that install's entry
+/// still points at it.
 pub fn integrate_into(
     dirs: &Dirs,
     appimage: &Path,
@@ -110,8 +112,15 @@ pub fn integrate_into(
     };
 
     let mut written = Vec::new();
+    // Only an icon this call created is rolled back. One that was already there belongs
+    // to the install being replaced, which stays recorded when this one fails.
+    let mut created = Vec::new();
     if let Some((path, bytes)) = icon {
+        let existed = path.exists();
         write_atomic(&path, bytes)?;
+        if !existed {
+            created.push(path.clone());
+        }
         written.push(path);
     }
     let desktop_path = dirs
@@ -119,7 +128,7 @@ pub fn integrate_into(
         .join(format!("binto-{install_name}.desktop"));
     if let Err(e) = write_atomic(&desktop_path, entry.as_bytes()) {
         // An icon with no entry would be recorded nowhere, and never cleaned up.
-        remove_files(&written);
+        remove_files(&created);
         return Err(e);
     }
     written.push(desktop_path);
@@ -284,6 +293,55 @@ mod tests {
         assert!(!icon.exists() && !entry.exists());
         // A second removal finds nothing and is fine.
         remove_files(&files);
+    }
+
+    fn app_with_icon(root: &Path) -> PathBuf {
+        let appimage = root.join("app");
+        write_appimage(
+            &appimage,
+            &[
+                Entry::File(
+                    "app.desktop",
+                    b"[Desktop Entry]\nType=Application\nName=App\nExec=app\nIcon=app\n",
+                ),
+                Entry::File("app.png", PNG),
+            ],
+        );
+        appimage
+    }
+
+    /// Dirs whose applications directory can't be created: its parent is a file.
+    fn dirs_without_applications(root: &Path) -> Dirs {
+        std::fs::write(root.join("blocker"), b"").unwrap();
+        Dirs {
+            applications: root.join("blocker/applications"),
+            ..dirs_in(root)
+        }
+    }
+
+    #[test]
+    fn a_failed_entry_write_leaves_no_new_icon_behind() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs_without_applications(root.path());
+        let appimage = app_with_icon(root.path());
+
+        assert!(integrate_into(&dirs, &appimage, "app", "owner/app", "v2").is_err());
+        assert!(!dirs.icons.join("app.png").exists());
+    }
+
+    /// The earlier install stays recorded when this one fails, and its menu entry points at
+    /// the icon.
+    #[test]
+    fn a_failed_entry_write_keeps_the_icon_an_earlier_install_wrote() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs_without_applications(root.path());
+        let appimage = app_with_icon(root.path());
+        let icon = dirs.icons.join("app.png");
+        std::fs::create_dir_all(&dirs.icons).unwrap();
+        std::fs::write(&icon, b"old icon").unwrap();
+
+        assert!(integrate_into(&dirs, &appimage, "app", "owner/app", "v2").is_err());
+        assert!(icon.exists());
     }
 
     #[test]
